@@ -1,0 +1,109 @@
+{
+  "medications": [
+    {
+      "key": "agrikes_500",
+      "name": "Ağrıkes 500 mg Tablet",
+      "active_ingredient": "Parasetamol",
+      "dosage_strength": "500 mg",
+      "pharmaceutical_form": "Tablet",
+      "manufacturer": "Örnek İlaç A.Ş.",
+      "usage_instructions_tr": "Örnek kayıt: Ağrı ve ateş için doktorunuzun önerdiği dozda kullanılır.",
+      "identifiers": [
+        {"type": "barcode", "value": "8690000000001"},
+        {"type": "name_alias", "value": "Parasetamol 500 mg"}
+      ]
+    },
+    {
+      "key": "sekerdenge_10",
+      "name": "ŞekerDenge 10 mg Tablet",
+      "active_ingredient": "Metformin",
+      "dosage_strength": "10 mg",
+      "pharmaceutical_form": "Tablet",
+      "manufacturer": "Örnek İlaç B.Ş.",
+      "usage_instructions_tr": "Örnek kayıt: Doktorunuzun önerdiği şekilde, yemeklerle birlikte kullanılır.",
+      "identifiers": [
+        {"type": "barcode", "value": "8690000000002"},
+        {"type": "name_alias", "value": "Metformin 10 mg"}
+      ]
+    },
+    {
+      "key": "tansiyonkor_5",
+      "name": "TansiyonKor 5 mg Film Tablet",
+      "active_ingredient": "Amlodipin",
+      "dosage_strength": "5 mg",
+      "pharmaceutical_form": "Film Tablet",
+      "manufacturer": "Örnek İlaç C.Ş.",
+      "usage_instructions_tr": "Örnek kayıt: Tansiyon takibi için doktorunuzun önerdiği saatte kullanılır.",
+      "identifiers": [
+        {"type": "barcode", "value": "8690000000003"},
+        {"type": "name_alias", "value": "Amlodipin 5 mg"}
+      ]
+    },
+    {
+      "key": "oksuruksurubu_100",
+      "name": "ÖksürükŞurubu 100 ml Şurup",
+      "active_ingredient": "Dekstrometorfan",
+      "dosage_strength": "100 ml",
+      "pharmaceutical_form": "Şurup",
+      "manufacturer": "Örnek İlaç D.Ş.",
+      "usage_instructions_tr": "Örnek kayıt: Öksürük için doktorunuzun önerdiği ölçüde kullanılır.",
+      "identifiers": [
+        {"type": "barcode", "value": "8690000000004"},
+        {"type": "name_alias", "value": "Dekstrometorfan 100 ml"}
+      ]
+    }
+  ],
+  "patients": [
+    {
+      "key": "ayse",
+      "full_name": "Ayşe Yılmaz",
+      "birth_date": "1950-04-12",
+      "notes": "Örnek hasta kaydı"
+    }
+  ],
+  "caregivers": [
+    {
+      "key": "mehmet",
+      "full_name": "Mehmet Yılmaz",
+      "phone": "+900000000001",
+      "email": "ornek@example.invalid"
+    }
+  ],
+  "links": [
+    {
+      "patient_key": "ayse",
+      "caregiver_key": "mehmet",
+      "relationship": "oğul"
+    }
+  ],
+  "schedules": [
+    {
+      "patient_key": "ayse",
+      "medication_key": "agrikes_500",
+      "dose_amount": "1 tablet",
+      "times_of_day": ["08:00", "20:00"],
+      "start_date": "2026-01-01"
+    },
+    {
+      "patient_key": "ayse",
+      "medication_key": "sekerdenge_10",
+      "dose_amount": "1 tablet",
+      "times_of_day": ["09:00"],
+      "start_date": "2026-01-01"
+    },
+    {
+      "patient_key": "ayse",
+      "medication_key": "tansiyonkor_5",
+      "dose_amount": "1 tablet",
+      "times_of_day": ["09:00"],
+      "start_date": "2026-01-01"
+    },
+    {
+      "patient_key": "ayse",
+      "medication_key": "oksuruksurubu_100",
+      "dose_amount": "1 ölçek",
+      "times_of_day": ["21:00"],
+      "start_date": "2026-01-01"
+    }
+  ]
+}
