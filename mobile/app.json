@@ -1,0 +1,46 @@
+{
+  "expo": {
+    "name": "MedAssist",
+    "slug": "medassist",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "supportsTablet": true
+    },
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#0B5FFF",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      "expo-router",
+      "expo-status-bar",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "İlaç kutusunu taramak için kameraya erişim izni verin.",
+          "microphonePermission": false,
+          "recordAudioAndroid": false,
+          "barcodeScannerEnabled": true
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "cameraPermission": "İlaç kutusunun fotoğrafını çekmek için kameraya erişim izni verin.",
+          "photosPermission": "İlaç kutusu fotoğrafını seçmek için galeriye erişim izni verin."
+        }
+      ]
+    ],
+    "scheme": "medassist"
+  }
+}

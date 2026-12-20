@@ -1,11 +1,12 @@
 # MedAssist — Yapay Zekâ Analizörü ve Veritabanı Arka Ucu
 
-Bu depo, `../text.txt` dosyasında anlatılan yapay zekâ destekli ilaç takip projesinin **yalnızca iki arka uç bileşenini** içerir:
+Bu depo, proje raporu PDF'inde anlatılan yapay zekâ destekli ilaç takip projesinin arka ucunu ve eşlik eden **React Native (Expo)** mobil uygulamasını içerir:
 
 1. **Yapay zekâ analizör sistemi** — Türkçe OCR metni ve barkod üzerinden güvenli ilaç kararları.
 2. **Yerel veritabanı** — ilaçlar, hastalar, kullanım planları, analiz kayıtları, ilaç kullanım onayları ve hasta yakını uyarıları için SQLite şeması ve depoları.
+3. **Mobil uygulama (`mobile/`)** — sesli geri bildirim (`expo-speech`), kamera/barkod tarama, ilaç saatleri, onaylı kullanım kaydı ve hasta yakını özeti içeren yaşlı dostu Türkçe arayüz. Yeni yerel HTTP API'sine (`medassist serve`) bağlanır; sunucu erişilemezse kurgusal demo verilerine düşer.
 
-Flutter mobil uygulaması, kamera/ML Kit entegrasyonu, Firebase servisleri, seslendirme (TTS), arayüz ve bildirim gönderimi bu aşamada **kapsam dışıdır**. Kod, tanımlayıcılar ve teknik dokümantasyon İngilizcedir; kullanıcıya gösterilen mesajlar (örneğin uyarı metni) ve bu Türkçe doküman Türkçedir. İngilizce sürüm için [`README.md`](README.md) dosyasına bakın.
+Firebase servisleri ve gerçek Telegram mesaj gönderimi henüz uygulanmadı. Kod, tanımlayıcılar ve teknik dokümantasyon İngilizcedir; kullanıcıya gösterilen mesajlar (örneğin uyarı metni) ve bu Türkçe doküman Türkçedir. İngilizce sürüm için [`README.md`](README.md) dosyasına bakın.
 
 > Bu bir prototip arka uçtur. Tıbbi cihaz değildir; tanı veya doz önerisi vermez. `medassist/data/sample_data.json` içindeki tüm örnek veriler kurgusaldır.
 
@@ -14,7 +15,7 @@ Flutter mobil uygulaması, kamera/ML Kit entegrasyonu, Firebase servisleri, sesl
 Temel işlevler için ek paket gerekmez (Python 3.11+, 3.13 ile test edildi; standart kütüphane `sqlite3` kullanılır). Görüntü kalitesi kontrolü için Pillow + numpy isteğe bağlıdır.
 
 ```bash
-cd /root/medassist
+cd <depo-kökü>
 
 # Veritabanı şemasını oluştur ve kurgusal örnek verileri ekle
 python3 -m medassist --db data/medassist.db init-db --seed
@@ -42,16 +43,42 @@ python3 -m medassist --db data/medassist.db report --patient-id 1
 python3 -m medassist --db data/medassist.db list-alerts --patient-id 1
 ```
 
-`--db` genel bir seçenektir ve alt komuttan **önce** yazılmalıdır. Verilmezse `MEDASSIST_DB` ortam değişkeni veya geçerli dizine göre `data/medassist.db` kullanılır. `medassist` paketinin içe aktarılabilmesi için komutları `/root/medassist` dizininden çalıştırın.
+`--db` genel bir seçenektir ve alt komuttan **önce** yazılmalıdır. Verilmezse `MEDASSIST_DB` ortam değişkeni veya geçerli dizine göre `data/medassist.db` kullanılır. `medassist` paketinin içe aktarılabilmesi için komutları depo kök dizininden çalıştırın.
 
 ### Testleri çalıştırma
 
 ```bash
-cd /root/medassist
+cd <depo-kökü>
 python3 -m unittest discover -s tests -v
 ```
 
 Bu ortamda `pytest` kurulu değildir; testler standart `unittest` ile yazılmıştır.
+
+### Yerel HTTP API'sini çalıştırma
+
+```bash
+python3 -m medassist --db data/medassist.db init-db --seed
+python3 -m medassist --db data/medassist.db serve --host 0.0.0.0 --port 8080
+```
+
+Uç noktalar: `GET /api/health`, `/api/medications`, `/api/patients`, `/api/patients/{id}/schedules|summary|intakes|alerts` ve `POST /api/analyze`, `POST /api/intakes`. Sunucu Python standart kütüphanesini kullanır ve kimlik doğrulaması yoktur; yalnızca güvenilen yerel ağda kullanın.
+
+### Mobil uygulama (React Native / Expo)
+
+Uygulama `mobile/` altındadır (Expo SDK 58, Expo Router, TypeScript). Ekranlar: Bugün (sıradaki doz, günün planı, sesli hatırlatıcı), Tara (kamera/canlı barkod tarama, manuel OCR/barkod yedeği, sesli sonuç, onaylı "İlacımı Aldım"), İlaçlarım (büyük yazılı kullanım talimatları) ve Yakınım (uyum özeti, uyarılar, son kayıtlar, Telegram kuyruğu).
+
+```bash
+cd mobile
+npm install
+npm run typecheck
+npm run lint
+npx expo export --platform web   # isteğe bağlı paket kontrolü
+
+# API adresini verip Expo'yu başlatın
+EXPO_PUBLIC_API_URL=http://<sunucu-ip>:8080 npx expo start
+```
+
+`EXPO_PUBLIC_API_URL` verilmezse Android emülatörü `http://10.0.2.2:8080`, iOS/web `http://127.0.0.1:8080` kullanır. Fiziksel telefonda bilgisayarın LAN IP'sini kullanın ve API'yi `--host 0.0.0.0` ile başlatın. `image_base64` ile sunucu tarafı kamera OCR'ı `tesseract` ikilisi ve Türkçe dil verisi gerektirir (`tesseract-ocr`, `tesseract-ocr-tur`); yoksa uygulamada kutu metnini veya barkodu yazın. API'ye ulaşılamazsa uygulama etiketli demo verilerini kullanır.
 
 ## Uygulanan bileşenler
 
@@ -111,11 +138,12 @@ Servisler (`services.py`) katmanları birleştirir:
 ## Proje yapısı
 
 ```
-medassist/
+.
 ├── README.md
 ├── README.tr.md
 ├── medassist/
 │   ├── cli.py
+│   ├── api_server.py
 │   ├── services.py
 │   ├── seed.py
 │   ├── models.py
@@ -131,13 +159,16 @@ medassist/
 │       ├── database.py
 │       ├── repository.py
 │       └── schema.sql
+├── mobile/
+│   ├── src/app/(tabs)/
+│   ├── src/components/
+│   └── src/lib/
 └── tests/
 ```
 
 ## Kapsam dışı / sonraki adımlar
 
-- Flutter Android/iOS uygulaması ve yaşlı dostu arayüz (`../text.txt` uyarınca).
-- Cihazda gerçek OCR/görüntü entegrasyonu (ML Kit) veya sunucu tarafında Tesseract.
-- Firebase Auth/Firestore/FCM/Cloud Functions eşitlemesi ve gerçek bildirim gönderimi.
-- Seslendirme, hatırlatma zamanlayıcısı, rapor arayüzü ve Firebase tabanlı çok cihazlı eşitleme.
+- Cihazda OCR (ML Kit) entegrasyonu; mobil uygulama şimdilik görüntüleri sunucudaki isteğe bağlı Tesseract OCR'ına gönderir.
+- Firebase Auth/Firestore/FCM/Cloud Functions eşitlemesi ve gerçek Telegram mesaj gönderimi.
+- Arka plan hatırlatma zamanlayıcısı ve Firebase tabanlı çok cihazlı eşitleme.
 - Sürüm 1 sonrası için şema göç (migration) çalıştırıcısı.

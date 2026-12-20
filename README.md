@@ -1,11 +1,12 @@
 # MedAssist — AI Analyzer & Database Backend
 
-This repository currently contains **only the two backend building blocks** of the AI-assisted medication tracking project described in `../text.txt`:
+This repository contains the backend and a companion **React Native (Expo)** mobile app for the AI-assisted medication tracking project described in the project report PDF:
 
 1. **AI analyzer system** — Turkish-aware OCR text/barcode analysis with safe medication decisions.
 2. **Local database** — SQLite schema and repositories for medications, patients, schedules, analysis audit events, intake confirmations and caregiver alerts.
+3. **Mobile app (`mobile/`)** — senior-friendly Turkish interface with voice feedback (`expo-speech`), camera/barcode scanning, medication schedules, confirmed intake logging and a caregiver summary. It talks to the new local HTTP API (`medassist serve`) and falls back to synthetic demo data when the server is unreachable.
 
-The Flutter mobile app, camera/ML Kit integration, Firebase services, TTS, UI and notifications delivery are **not** part of this phase yet. The code, identifiers and technical documentation are in English; user-facing messages (for example alert text) and the companion [`README.tr.md`](README.tr.md) are in Turkish.
+Firebase services and actual Telegram message delivery are **not** implemented yet. The code, identifiers and technical documentation are in English; user-facing messages (for example alert text) and the companion [`README.tr.md`](README.tr.md) are in Turkish.
 
 > This is a prototype backend. It is not a medical device and does not provide diagnosis or dosage advice. All sample data in `medassist/data/sample_data.json` is synthetic.
 
@@ -14,7 +15,7 @@ The Flutter mobile app, camera/ML Kit integration, Firebase services, TTS, UI an
 No third-party packages are required for the core functionality (Python 3.11+, tested on 3.13, uses stdlib `sqlite3`). Pillow + numpy are used optionally for image quality checks.
 
 ```bash
-cd /root/medassist
+cd <repo-root>
 
 # Create database schema and insert synthetic sample data
 python3 -m medassist --db data/medassist.db init-db --seed
@@ -42,16 +43,42 @@ python3 -m medassist --db data/medassist.db report --patient-id 1
 python3 -m medassist --db data/medassist.db list-alerts --patient-id 1
 ```
 
-`--db` is a global option and must appear **before** the subcommand. If omitted, the CLI uses `MEDASSIST_DB` or `data/medassist.db` relative to the current directory. Run commands from `/root/medassist` so the `medassist` package is importable.
+`--db` is a global option and must appear **before** the subcommand. If omitted, the CLI uses `MEDASSIST_DB` or `data/medassist.db` relative to the current directory. Run commands from the repository root so the `medassist` package is importable.
 
 ### Run tests
 
 ```bash
-cd /root/medassist
+cd <repo-root>
 python3 -m unittest discover -s tests -v
 ```
 
 `pytest` is not installed in this environment; tests use stdlib `unittest`.
+
+### Run the local HTTP API
+
+```bash
+python3 -m medassist --db data/medassist.db init-db --seed
+python3 -m medassist --db data/medassist.db serve --host 0.0.0.0 --port 8080
+```
+
+Endpoints include `GET /api/health`, `/api/medications`, `/api/patients`, `/api/patients/{id}/schedules|summary|intakes|alerts`, and `POST /api/analyze`, `POST /api/intakes`. The server uses the Python stdlib and has no authentication; use it only on a trusted local network.
+
+### Mobile app (React Native / Expo)
+
+The app lives in `mobile/` (Expo SDK 58, Expo Router, TypeScript). It includes: Bugün (next dose + today's schedule + voice reminder), Tara (camera/live barcode scan, manual OCR/barcode fallback, voice result, confirmed "İlacımı Aldım"), İlaçlarım (large-print medication instructions) and Yakınım (adherence summary, alerts, recent intakes, Telegram outbox view).
+
+```bash
+cd mobile
+npm install
+npm run typecheck
+npm run lint
+npx expo export --platform web   # optional bundle check
+
+# Point the app at the API and start Expo
+EXPO_PUBLIC_API_URL=http://<server-ip>:8080 npx expo start
+```
+
+Defaults when `EXPO_PUBLIC_API_URL` is unset: Android emulator `http://10.0.2.2:8080`, iOS/web `http://127.0.0.1:8080`. For a physical phone use your computer's LAN IP and start the API with `--host 0.0.0.0`. Server-side camera OCR via `image_base64` requires the `tesseract` binary with Turkish data (`tesseract-ocr`, `tesseract-ocr-tur`); if it is unavailable, type the package text or barcode into the app instead. The app automatically uses labelled demo data when the API cannot be reached.
 
 ## What is implemented
 
@@ -111,11 +138,12 @@ Services (`services.py`) connect the layers:
 ## Project layout
 
 ```
-medassist/
+.
 ├── README.md
 ├── README.tr.md
 ├── medassist/
 │   ├── cli.py
+│   ├── api_server.py
 │   ├── services.py
 │   ├── seed.py
 │   ├── models.py
@@ -131,13 +159,16 @@ medassist/
 │       ├── database.py
 │       ├── repository.py
 │       └── schema.sql
+├── mobile/
+│   ├── src/app/(tabs)/
+│   ├── src/components/
+│   └── src/lib/
 └── tests/
 ```
 
 ## Out of scope / next steps
 
-- Flutter Android/iOS app and senior-friendly UI (per `../text.txt`).
-- Real OCR/vision integration on device (ML Kit) or server-side Tesseract.
-- Firebase Auth/Firestore/FCM/Cloud Functions synchronization and actual alert delivery.
-- TTS playback, reminder scheduling worker, report UI and Firebase-backed multi-device sync.
+- On-device OCR (ML Kit) integration; the mobile app currently sends images to the server's optional Tesseract OCR.
+- Firebase Auth/Firestore/FCM/Cloud Functions synchronization and actual Telegram message delivery.
+- Background reminder scheduling worker and Firebase-backed multi-device sync.
 - Schema migration runner for future versions beyond version 1.

@@ -11,6 +11,7 @@ from typing import Any, Sequence
 from .analyzer.engine import MedicationAnalyzer
 from .analyzer.models import AnalysisRequest
 from .analyzer.ocr import OcrUnavailableError, TesseractOcrEngine
+from .api_server import create_server
 from .db.database import Database
 from .db.repository import (
     AlertRepository,
@@ -124,6 +125,12 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     patients_parser.add_argument("--include-caregivers", action="store_true")
 
+    serve_parser = subparsers.add_parser(
+        "serve", help="Run the local HTTP API for the mobile app."
+    )
+    serve_parser.add_argument("--host", default="127.0.0.1")
+    serve_parser.add_argument("--port", type=int, default=8080)
+
     return parser
 
 
@@ -161,6 +168,20 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         if not _require_initialized(db):
             return 2
+
+        if args.command == "serve":
+            server = create_server(db, host=args.host, port=args.port)
+            print(
+                f"MedAssist API listening on http://{args.host}:{server.server_port}",
+                file=sys.stderr,
+            )
+            try:
+                server.serve_forever()
+            except KeyboardInterrupt:
+                pass
+            finally:
+                server.server_close()
+            return 0
 
         if args.command == "list-medications":
             meds = MedicationRepository(db).list_all(
