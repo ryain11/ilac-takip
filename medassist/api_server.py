@@ -24,6 +24,8 @@ from .db.repository import (
 )
 from .services import AnalysisService, IntakeService
 
+MAX_BODY_BYTES = 20 * 1024 * 1024
+
 
 class MedAssistApiServer(ThreadingHTTPServer):
     daemon_threads = True
@@ -65,6 +67,8 @@ class ApiRequestHandler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0") or 0)
         if length == 0:
             return {}
+        if length < 0 or length > MAX_BODY_BYTES:
+            raise ValueError("Request body size is not allowed")
         raw = self.rfile.read(length)
         try:
             payload = json.loads(raw.decode("utf-8"))
@@ -212,7 +216,7 @@ class ApiRequestHandler(BaseHTTPRequestHandler):
                     schedule_id=body.get("schedule_id"),
                     analysis_event_id=body.get("analysis_event_id"),
                     scheduled_for=body.get("scheduled_for"),
-                    confirmed_by_user=bool(body.get("confirmed_by_user", True)),
+                    confirmed_by_user=body.get("confirmed_by_user") is True,
                     notes=body.get("notes"),
                 )
                 self._send_json(

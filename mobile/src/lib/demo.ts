@@ -148,19 +148,21 @@ export function normalizeTurkish(value: string) {
   const replaced = value.replace(/[İIıĞğÜüŞşÖöÇç]/g, (ch) => TR_LOWER[ch] ?? ch);
   return replaced
     .toLocaleLowerCase('tr-TR')
-    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/,/g, '.')
+    .replace(/[^a-z0-9.]+/g, ' ')
     .trim();
 }
 
-function extractStrength(text: string): number | null {
-  const match = normalizeTurkish(text).match(/(\d+(?:[.,]\d+)?)\s*(mg|g|mcg|ml)\b/);
-  if (!match) return null;
-  const amount = Number(match[1].replace(',', '.'));
-  const unit = match[2];
-  if (unit === 'g') return amount * 1000;
-  if (unit === 'mcg') return amount / 1000;
-  if (unit === 'ml') return amount * 1000000 + 3; // separate scale from mass units
-  return amount;
+// Canonical strengths, so "0,5 g" equals "500 mg" and "2,5 mg" never equals "5 mg".
+function extractStrengths(text: string): string[] {
+  const matches = normalizeTurkish(text).matchAll(/(\d+(?:\.\d+)?)\s*(mcg|mg|ml|g)(?![a-z])/g);
+  return Array.from(matches, ([, value, unit]) => {
+    const amount = Number(value);
+    if (unit === 'ml') return `ml:${amount}`;
+    if (unit === 'g') return `mg:${amount * 1000}`;
+    if (unit === 'mcg') return `mg:${amount / 1000}`;
+    return `mg:${amount}`;
+  });
 }
 
 function candidateFor(medication: Medication, score: number, strengthConflict = false): Candidate {
@@ -175,110 +177,111 @@ function candidateFor(medication: Medication, score: number, strengthConflict = 
   };
 }
 
+function hasStrengthConflict(medication: Medication, textStrengths: string[]) {
+  const registered = extractStrengths(medication.dosage_strength);
+  return registered.length > 0 && textStrengths.some((item) => !registered.includes(item));
+}
+
+function textMatch(medication: Medication, normText: string, textStrengths: string[]) {
+  const normName = normalizeTurkish(medication.name);
+  const normIngredient = normalizeTurkish(medication.active_ingredient);
+  let score = 0;
+  let ingredientOnly = false;
+  if (normText.includes(normName)) {
+    score = 0.96;
+  } else {
+    const words = normName.split(' ').filter((w) => w.length >= 4);
+    const matched = words.filter((w) => normText.includes(w));
+    if (words.length > 0 && matched.length > 0) {
+      score = Math.min(0.9, 0.45 + (matched.length / words.length) * 0.45);
+    }
+    if (normIngredient && normText.includes(normIngredient)) {
+      score = Math.max(score, 0.58);
+      ingredientOnly = score < 0.7;
+    }
+  }
+  const conflict = score > 0 && hasStrengthConflict(medication, textStrengths);
+  if (conflict) score = Math.min(score, 0.6);
+  return { score, conflict, ingredientOnly };
+}
+
 export function analyzeLocally(input: AnalyzeInput): AnalyzeResult {
   const expectedId = input.expected_medication_id ?? null;
   const barcode = input.barcode?.trim() || null;
   const text = input.text?.trim() || null;
-  const candidates: Candidate[] = [];
-  let decidedByBarcode = false;
-  let strengthConflict = false;
-  let ingredientOnly = false;
+  const normText = text ? normalizeTurkish(text) : '';
+  const textStrengths = text ? extractStrengths(text) : [];
 
-  if (barcode && DEMO_BARCODES[barcode]) {
-    const med = DEMO_MEDICATIONS.find((m) => m.id === DEMO_BARCODES[barcode]);
-    if (med) {
-      candidates.push(candidateFor(med, 1));
-      decidedByBarcode = true;
+  const matches = text
+    ? DEMO_MEDICATIONS.map((medication) => ({
+        medication,
+        ...textMatch(medication, normText, textStrengths),
+      }))
+        .filter((match) => match.score > 0)
+        .sort((a, b) => b.score - a.score)
+    : [];
+  let candidates = matches.map((m) => candidateFor(m.medication, m.score, m.conflict));
+
+  const barcodeMedication = barcode
+    ? DEMO_MEDICATIONS.find((m) => m.id === DEMO_BARCODES[barcode])
+    : undefined;
+
+  const problems: string[] = [];
+  if (barcodeMedication) {
+    const conflict = hasStrengthConflict(barcodeMedication, textStrengths);
+    if (conflict) problems.push('strength_conflict');
+    if (matches.some((m) => m.medication.id !== barcodeMedication.id && m.score >= 0.85)) {
+      problems.push('barcode_text_conflict');
     }
+    candidates = [
+      candidateFor(barcodeMedication, problems.length > 0 ? 0.6 : 1, conflict),
+      ...candidates.filter((c) => c.medication_id !== barcodeMedication.id),
+    ];
+  } else if (matches.length > 0) {
+    const [top, second] = matches;
+    if (top.conflict) problems.push('strength_conflict');
+    else if (top.ingredientOnly) problems.push('ingredient_only');
+    else if (top.score < 0.85) problems.push('low_score');
+    if (second && top.score - second.score < 0.12) problems.push('ambiguous');
   }
 
-  if (text) {
-    const normText = normalizeTurkish(text);
-    const textStrength = extractStrength(text);
-    for (const med of DEMO_MEDICATIONS) {
-      const normName = normalizeTurkish(med.name);
-      const normIngredient = normalizeTurkish(med.active_ingredient);
-      if (candidates.some((c) => c.medication_id === med.id) && decidedByBarcode) continue;
-      const medStrength = extractStrength(med.dosage_strength);
-      const conflict =
-        textStrength !== null && medStrength !== null && textStrength !== medStrength;
-      let score = 0;
-      if (normText.includes(normName)) {
-        score = 0.96;
-      } else {
-        const words = normName.split(' ').filter((w) => w.length >= 4);
-        const matched = words.filter((w) => normText.includes(w));
-        if (words.length > 0 && matched.length > 0) {
-          score = Math.min(0.9, 0.45 + (matched.length / words.length) * 0.45);
-        }
-        if (normIngredient && normText.includes(normIngredient)) {
-          score = Math.max(score, 0.58);
-          ingredientOnly = score < 0.7;
-        }
-      }
-      if (score > 0) {
-        if (conflict) {
-          score = Math.min(score, 0.6);
-          strengthConflict = true;
-          ingredientOnly = false;
-        }
-        candidates.push(candidateFor(med, score, conflict));
-      }
-    }
-  }
-
-  candidates.sort((a, b) => b.score - a.score);
   const best = candidates[0] ?? null;
-  const now = Date.now();
-  const fail = (decision: AnalyzeResult['decision'], reasons: string[]): AnalyzeResult => ({
+  const matchesExpected =
+    expectedId !== null && best ? best.medication_id === expectedId : null;
+
+  let decision: AnalyzeResult['decision'];
+  let reasons: string[];
+  if (!best) {
+    decision = 'unknown';
+    reasons = ['not_found'];
+  } else if (problems.length > 0) {
+    decision = 'uncertain';
+    reasons = problems;
+  } else if (matchesExpected === false) {
+    decision = 'mismatch';
+    reasons = ['expected_medication_mismatch'];
+  } else {
+    decision = 'match';
+    reasons = ['clear_match'];
+  }
+
+  return {
     decision,
     confidence: best?.score ?? 0,
-    approval_allowed: false,
-    matches_expected: expectedId !== null && best ? best.medication_id === expectedId : null,
+    approval_allowed: decision === 'match',
+    matches_expected: matchesExpected,
     best_candidate: best,
     candidates,
     expected_medication_id: expectedId,
     reasons,
-    normalized_ocr_text: text ? normalizeTurkish(text) : '',
+    normalized_ocr_text: normText,
     barcode,
     ocr_text: text,
     ocr_confidence: text ? input.ocr_confidence ?? 0.95 : null,
     image_ref: input.image_base64 ? 'demo-camera' : null,
     source: barcode && text ? 'combined' : barcode ? 'barcode' : input.image_base64 ? 'image' : 'ocr_text',
     engine_version: 'demo-local',
-    event_id: -now,
-    alert_id: null,
-  });
-
-  if (!best) {
-    return fail('unknown', ['not_found']);
-  }
-
-  if (strengthConflict || ingredientOnly || best.score < 0.85) {
-    return fail('uncertain', strengthConflict ? ['strength_conflict'] : ingredientOnly ? ['ingredient_only'] : ['low_score']);
-  }
-
-  if (expectedId !== null && best.medication_id !== expectedId) {
-    return fail('mismatch', ['expected_medication_mismatch']);
-  }
-
-  return {
-    decision: 'match',
-    confidence: best.score,
-    approval_allowed: true,
-    matches_expected: expectedId !== null ? true : null,
-    best_candidate: best,
-    candidates,
-    expected_medication_id: expectedId,
-    reasons: ['clear_match'],
-    normalized_ocr_text: text ? normalizeTurkish(text) : '',
-    barcode,
-    ocr_text: text,
-    ocr_confidence: text ? input.ocr_confidence ?? 0.95 : null,
-    image_ref: input.image_base64 ? 'demo-camera' : null,
-    source: barcode && text ? 'combined' : barcode ? 'barcode' : input.image_base64 ? 'image' : 'ocr_text',
-    engine_version: 'demo-local',
-    event_id: -now,
+    event_id: -Date.now(),
     alert_id: null,
   };
 }

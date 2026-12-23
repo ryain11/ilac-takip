@@ -61,6 +61,9 @@ class Database:
             )
 
     def is_initialized(self) -> bool:
+        # Connecting would create an empty file, or fail if the folder is missing.
+        if str(self.path) != ":memory:" and not self.path.is_file():
+            return False
         with self.connect() as conn:
             row = conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' "

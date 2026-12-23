@@ -146,6 +146,15 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertIn("confirmed by the user", error["error"])
 
+    def test_taken_intake_needs_explicit_confirmation(self):
+        patient = self.request("GET", "/api/patients")[1][0]
+        for extra in ({}, {"confirmed_by_user": "false"}):
+            status, error = self.request(
+                "POST", "/api/intakes", {"patient_id": patient["id"], **extra}
+            )
+            self.assertEqual(status, 400)
+            self.assertIn("confirmed by the user", error["error"])
+
     def test_validation_and_not_found(self):
         status, error = self.request("GET", "/api/patients/999")
         self.assertEqual(status, 404)

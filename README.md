@@ -1,6 +1,6 @@
 # MedAssist — AI Analyzer & Database Backend
 
-This repository contains the backend and a companion **React Native (Expo)** mobile app for the AI-assisted medication tracking project described in the project report PDF:
+This repository contains the backend and a companion **React Native (Expo)** mobile app for the AI-assisted medication tracking project:
 
 1. **AI analyzer system** — Turkish-aware OCR text/barcode analysis with safe medication decisions.
 2. **Local database** — SQLite schema and repositories for medications, patients, schedules, analysis audit events, intake confirmations and caregiver alerts.
@@ -9,6 +9,37 @@ This repository contains the backend and a companion **React Native (Expo)** mob
 Firebase services and actual Telegram message delivery are **not** implemented yet. The code, identifiers and technical documentation are in English; user-facing messages (for example alert text) and the companion [`README.tr.md`](README.tr.md) are in Turkish.
 
 > This is a prototype backend. It is not a medical device and does not provide diagnosis or dosage advice. All sample data in `medassist/data/sample_data.json` is synthetic.
+
+## Build
+
+One command installs the build dependencies and creates the build. It needs only Python 3.11+ and an internet connection.
+
+```bash
+python3 build.py --api-url http://<server-ip>:8080   # database + Android APK
+python3 build.py database                            # database and API server only
+python3 build.py android --api-url http://<server-ip>:8080
+python3 build.py web
+python3 build.py --help
+```
+
+On Windows use `py build.py`.
+
+| Target | Output | Installs |
+|---|---|---|
+| `database` | `build/database/` (`medassist.db`, server code, `serve.py`) | Pillow and numpy into `build/database/vendor` |
+| `android` | `build/mobile/android/medassist.apk` (`.aab` with `--aab`) | npm packages, Node.js, JDK 17, Android SDK |
+| `web` | `build/mobile/web/` | npm packages, Node.js |
+
+Run the built server with `python3 build/database/serve.py --host 0.0.0.0`.
+
+- A suitable Node.js or JDK 17 already on the computer is reused; otherwise it is downloaded into `.toolchain/`. No admin rights are needed.
+- The first Android build asks you to accept the Android SDK licenses (`--accept-licenses` skips the prompt). It downloads several GB; allow about 15 GB of free disk and preferably 8 GB of RAM or more.
+- Android builds need x86_64 Linux or Windows, or macOS. On Windows keep the project in a short path such as `C:\medassist`. iOS builds are not covered.
+- Reading camera photos needs Tesseract on the server. `--install-ocr` installs it with `apt-get` (uses `sudo`) or Homebrew; on Windows install it manually.
+- Rebuilding keeps the existing database. `--fresh-db` renames it and creates a new one; `--no-seed` skips the synthetic sample data.
+- `--skip-optional` omits Pillow and numpy (no image quality check). `--arch` selects the Android CPU types (default `arm64-v8a,armeabi-v7a`).
+- The APK is signed with the public debug key (testing only). Plain HTTP is allowed unless `--api-url` uses `https://`.
+- Each Android build regenerates `mobile/android/`, so do not edit that folder by hand.
 
 ## Quick start
 
@@ -61,7 +92,7 @@ python3 -m medassist --db data/medassist.db init-db --seed
 python3 -m medassist --db data/medassist.db serve --host 0.0.0.0 --port 8080
 ```
 
-Endpoints include `GET /api/health`, `/api/medications`, `/api/patients`, `/api/patients/{id}/schedules|summary|intakes|alerts`, and `POST /api/analyze`, `POST /api/intakes`. The server uses the Python stdlib and has no authentication; use it only on a trusted local network.
+Endpoints include `GET /api/health`, `/api/medications`, `/api/patients`, `/api/patients/{id}/schedules|summary|intakes|alerts`, and `POST /api/analyze`, `POST /api/intakes`. Request bodies are limited to 20 MB. `POST /api/intakes` only records `taken` when `confirmed_by_user` is explicitly `true`. The server uses the Python stdlib and has no authentication; use it only on a trusted local network.
 
 ### Mobile app (React Native / Expo)
 
@@ -78,7 +109,7 @@ npx expo export --platform web   # optional bundle check
 EXPO_PUBLIC_API_URL=http://<server-ip>:8080 npx expo start
 ```
 
-Defaults when `EXPO_PUBLIC_API_URL` is unset: Android emulator `http://10.0.2.2:8080`, iOS/web `http://127.0.0.1:8080`. For a physical phone use your computer's LAN IP and start the API with `--host 0.0.0.0`. Server-side camera OCR via `image_base64` requires the `tesseract` binary with Turkish data (`tesseract-ocr`, `tesseract-ocr-tur`); if it is unavailable, type the package text or barcode into the app instead. The app automatically uses labelled demo data when the API cannot be reached.
+Defaults when `EXPO_PUBLIC_API_URL` is unset: Android emulator `http://10.0.2.2:8080`, iOS/web `http://127.0.0.1:8080`. For a physical phone use your computer's LAN IP and start the API with `--host 0.0.0.0`. Server-side camera OCR via `image_base64` requires the `tesseract` binary with Turkish data (`tesseract-ocr`, `tesseract-ocr-tur`); if it is unavailable, type the package text or barcode into the app instead. When a scan is checked against a dose, changing the selected dose or inputs clears the old result, and after a confirmed intake the old image/text/barcode are cleared so the package is not reused for the next dose. Demo mode uses a local analyzer with the same safety rules. If the API cannot be reached when the app starts, it shows labelled demo data. Once real data has loaded, it is never replaced with demo data, and analysis and intake confirmation report an error while the server is unreachable.
 
 ## What is implemented
 
@@ -88,7 +119,7 @@ Defaults when `EXPO_PUBLIC_API_URL` is unset: Android emulator `http://10.0.2.2:
 - **Fuzzy matching** (`matching.py`): compares OCR text against registered medication names, aliases and active ingredients. Form words (`tablet`, `şurup`, etc.) and extra OCR words do not prevent a match. Active-ingredient-only matches are capped at `0.60` and can never be auto-approved.
 - **Barcode / QR lookup**: exact normalized identifier match against the database catalog.
 - **Safety decision engine** (`engine.py`): returns `match`, `mismatch`, `uncertain` or `unknown` plus `approval_allowed`, confidence, reason codes and ranked candidates.
-- **Pluggable OCR** (`ocr.py`): `TesseractOcrEngine` is an optional adapter; Tesseract is not installed here. The future mobile app can send `ocr_text`/`barcode` from Google ML Kit / Mobile Scanner directly to `AnalysisRequest`.
+- **Pluggable OCR** (`ocr.py`): `TesseractOcrEngine` is an optional adapter that reports length-weighted average word confidence from Tesseract TSV output, so poorly read photos are not approved. The mobile app sends `image_base64` for server-side OCR or `ocr_text`/`barcode` from the device directly to `AnalysisRequest`.
 - **Image quality check** (`quality.py`, optional Pillow/numpy): checks dimensions, brightness and sharpness; bad images block approval.
 - **Audit**: analysis results are stored in `analysis_events` with raw result JSON and reason codes.
 
@@ -128,7 +159,7 @@ Repositories (`repository.py`) provide CRUD and query helpers. `Database.initial
 Services (`services.py`) connect the layers:
 
 - `AnalysisService.analyze(request, patient_id=..., record=True)` stores the analysis event and creates a Turkish `wrong_medication` alert on `mismatch` only.
-- `IntakeService.record_intake(...)` requires `confirmed_by_user=True` for `status="taken"` and only allows linking an `analysis_event_id` when the event is an approved `match`.
+- `IntakeService.record_intake(...)` requires `confirmed_by_user=True` for `status="taken"` (the HTTP API requires it to be sent explicitly), requires any `schedule_id` to belong to the same patient and medication, and only allows linking an `analysis_event_id` when the event is an approved `match`.
 - `IntakeService.adherence_summary(...)` returns counts by status and `adherence_rate` over completed (`taken`/`skipped`/`missed`) logs; pending logs are excluded from the denominator.
 
 ### Sample data
@@ -141,6 +172,8 @@ Services (`services.py`) connect the layers:
 .
 ├── README.md
 ├── README.tr.md
+├── build.py
+├── buildsystem/
 ├── medassist/
 │   ├── cli.py
 │   ├── api_server.py

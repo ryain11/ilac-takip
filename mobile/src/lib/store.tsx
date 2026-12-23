@@ -4,10 +4,11 @@ import React, {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 
-import { api, ApiError } from './api';
+import { api } from './api';
 import {
   analyzeLocally,
   DEMO_ALERTS,
@@ -83,6 +84,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [selectedScheduleId, setSelectedScheduleId] = useState<number | null>(null);
   const [selectedDoseKey, setSelectedDoseKey] = useState<string | null>(null);
 
+  // Once real data has loaded, never swap it for the synthetic demo data.
+  const hasServerData = useRef(false);
+
   const loadDemo = useCallback(() => {
     setDemoMode(true);
     setPatient(DEMO_PATIENT);
@@ -115,14 +119,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setIntakes(patientIntakes);
       setAlerts(patientAlerts);
       setSummary(patientSummary);
+      hasServerData.current = true;
       setDemoMode(false);
       setError(null);
       setSelectedScheduleId((current) => current ?? patientSchedules[0]?.id ?? null);
     } catch (err) {
-      loadDemo();
-      setError(
-        `Sunucuya bağlanılamadı, demo verileri gösteriliyor. (${messageOf(err)})`,
-      );
+      if (hasServerData.current) {
+        setError(`Sunucuya ulaşılamadı, son alınan veriler gösteriliyor. (${messageOf(err)})`);
+      } else {
+        loadDemo();
+        setError(
+          `Sunucuya bağlanılamadı, demo verileri gösteriliyor. (${messageOf(err)})`,
+        );
+      }
     } finally {
       setRefreshing(false);
       setLoading(false);
@@ -151,23 +160,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     async (input: AnalyzeInput): Promise<AnalyzeResult> => {
       setError(null);
       const patientId = input.patient_id ?? patient?.id ?? null;
+      // A real patient's medication is never checked against the demo catalog.
       if (!demoMode) {
-        try {
-          const result = await api.analyze({ ...input, patient_id: patientId });
-          if (patientId !== null) {
-            await reloadSecondary(patientId);
-          }
-          return result;
-        } catch (err) {
-          if (err instanceof ApiError && err.status) {
-            throw err;
-          }
+        const result = await api.analyze({ ...input, patient_id: patientId });
+        if (patientId !== null) {
+          await reloadSecondary(patientId).catch(() => {});
         }
+        return result;
       }
 
-      // Offline / demo fallback: analyze against synthetic catalog.
+      // Demo mode: analyze against the synthetic catalog.
       const localResult = analyzeLocally(input);
-      setDemoMode(true);
       if (localResult.decision === 'mismatch' && patientId !== null) {
         const expected = medications.find((m) => m.id === localResult.expected_medication_id);
         const detected = localResult.best_candidate;
@@ -210,23 +213,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const isLocalResult =
         result.engine_version === 'demo-local' || (result.event_id ?? 0) <= 0;
 
-      if (!demoMode && !isLocalResult) {
-        try {
-          await api.recordIntake({
-            patient_id: patientId,
-            status: 'taken',
-            medication_id: medicationId,
-            schedule_id: scheduleId ?? null,
-            analysis_event_id: result.event_id,
-            scheduled_for: when,
-            confirmed_by_user: true,
-          });
-          await reloadSecondary(patientId);
-          return;
-        } catch (err) {
-          if (err instanceof ApiError && err.status) throw err;
-          setDemoMode(true);
+      // With a real server, a failed save must surface instead of looking saved.
+      if (!demoMode) {
+        if (isLocalResult) {
+          throw new Error('Bu sonuç demo verilerine ait. Lütfen ilacı tekrar kontrol edin.');
         }
+        await api.recordIntake({
+          patient_id: patientId,
+          status: 'taken',
+          medication_id: medicationId,
+          schedule_id: scheduleId ?? null,
+          analysis_event_id: result.event_id,
+          scheduled_for: when,
+          confirmed_by_user: true,
+        });
+        await reloadSecondary(patientId).catch(() => {});
+        return;
       }
 
       const next: IntakeLog[] = [

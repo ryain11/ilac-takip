@@ -235,6 +235,16 @@ class IntakeServiceTests(ServiceTestCase):
         )
         self.assertEqual(self.intakes.get(intake_id)["schedule_id"], schedule_id)
 
+    def test_schedule_for_another_medication_is_rejected(self):
+        schedule_id = self.schedules.list_for_patient(self.patient_id)[0]["id"]
+        meds = {med["name"]: med for med in self.medications.list_all()}
+        with self.assertRaises(ValueError):
+            IntakeService(self.db).record_intake(
+                self.patient_id,
+                schedule_id=schedule_id,
+                medication_id=meds["ŞekerDenge 10 mg Tablet"]["id"],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

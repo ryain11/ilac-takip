@@ -4,7 +4,11 @@ import unittest
 
 from medassist.analyzer.engine import AnalyzerConfig, MedicationAnalyzer
 from medassist.analyzer.models import AnalysisRequest, Decision
-from medassist.analyzer.ocr import OcrResult, OcrUnavailableError
+from medassist.analyzer.ocr import (
+    OcrResult,
+    OcrUnavailableError,
+    parse_tesseract_tsv,
+)
 from tests.helpers import sample_catalog
 
 
@@ -249,6 +253,17 @@ class AnalyzerTests(unittest.TestCase):
             self.assertFalse(result.approval_allowed)
             self.assertIn("image_quality_low", result.reasons)
             self.assertIn("image_too_small", result.reasons)
+
+    def test_tesseract_tsv_keeps_lines_and_confidence(self):
+        rows = [
+            "level\tpage\tblock\tpar\tline\tword\tleft\ttop\twidth\theight\tconf\ttext",
+            "4\t1\t1\t1\t1\t0\t0\t0\t1\t1\t-1\t",
+            "5\t1\t1\t1\t1\t1\t0\t0\t1\t1\t90\tAğrıkes",
+            "5\t1\t1\t1\t2\t1\t0\t0\t1\t1\t60\t500",
+        ]
+        result = parse_tesseract_tsv("\n".join(rows))
+        self.assertEqual(result.text, "Ağrıkes\n500")
+        self.assertAlmostEqual(result.confidence, 0.81)
 
     def test_result_is_serializable(self):
         result = self.analyzer.analyze(

@@ -10,6 +10,7 @@
       "supportsTablet": true
     },
     "android": {
+      "package": "com.medassist.app",
       "adaptiveIcon": {
         "backgroundColor": "#0B5FFF",
         "foregroundImage": "./assets/android-icon-foreground.png",
@@ -24,6 +25,7 @@
     "plugins": [
       "expo-router",
       "expo-status-bar",
+      "./plugins/withLocalHttp",
       [
         "expo-camera",
         {

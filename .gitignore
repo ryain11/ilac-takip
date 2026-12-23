@@ -1,6 +1,9 @@
 AGENTS.md
 .env
 
+build/
+.toolchain/
+
 __pycache__/
 *.pyc
 *.pyo

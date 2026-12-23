@@ -34,14 +34,28 @@ import type { AnalyzeResult, DoseItem } from '../../lib/types';
 function reasonLabel(code: string) {
   const labels: Record<string, string> = {
     clear_match: 'Net eşleşme',
+    name_match: 'İlaç adı eşleşti',
+    barcode_match: 'Barkod eşleşti',
+    expected_medication_matched: 'Beklenen ilaçla aynı',
     expected_medication_mismatch: 'Beklenen ilaçtan farklı',
     strength_conflict: 'Doz gücü uyuşmuyor',
     ingredient_only: 'Yalnızca etken madde eşleşti',
+    ingredient_only_match: 'Yalnızca etken madde eşleşti',
     low_score: 'Benzerlik düşük',
-    low_ocr_confidence: 'Kamera okuma güveni düşük',
+    below_approval_threshold: 'Benzerlik düşük',
+    below_candidate_threshold: 'Benzerlik çok düşük',
+    ocr_confidence_low: 'Kamera okuma güveni düşük',
+    image_quality_low: 'Fotoğraf net değil',
+    image_too_small: 'Fotoğraf çok küçük',
+    image_too_dark: 'Fotoğraf çok karanlık',
+    image_too_bright: 'Fotoğraf çok parlak',
+    image_too_blurry: 'Fotoğraf bulanık',
+    image_unreadable: 'Fotoğraf okunamadı',
+    no_text_extracted: 'Yazı okunamadı',
     not_found: 'Kayıtlı ilaç bulunamadı',
     barcode_not_found: 'Barkod kayıtlı değil',
     ambiguous: 'Birden fazla ilaç benzer',
+    ambiguous_candidates: 'Birden fazla ilaç benzer',
     barcode_text_conflict: 'Barkod ve kutudaki yazı farklı',
   };
   return labels[code] ?? code;
@@ -82,7 +96,10 @@ export default function ScanScreen() {
   const [imageUri, setImageUri] = useState<string | null>(null);
   const [showScanner, setShowScanner] = useState(false);
   const [analyzing, setAnalyzing] = useState(false);
-  const [result, setResult] = useState<AnalyzeResult | null>(null);
+  const [analysis, setAnalysis] = useState<{
+    doseKey: string | null;
+    result: AnalyzeResult;
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
@@ -103,6 +120,9 @@ export default function ScanScreen() {
     );
   }, [doses, selectedDoseKey, selectedScheduleId]);
   const expectedMedication = selectedDose?.medication ?? null;
+  // A result only applies to the dose it was checked against.
+  const result =
+    analysis && analysis.doseKey === (selectedDose?.key ?? null) ? analysis.result : null;
 
   const detectedMedication = useMemo(
     () => medications.find((m) => m.id === result?.best_candidate?.medication_id) ?? null,
@@ -140,7 +160,9 @@ export default function ScanScreen() {
         const asset = outcome.assets[0];
         setImageUri(asset.uri);
         setImageBase64(asset.base64 ?? null);
-        setResult(null);
+        setText('');
+        setBarcode('');
+        setAnalysis(null);
         setConfirmed(false);
         if (!asset.base64) {
           setError('Fotoğraf verisi alınamadı. Kutudaki metni aşağıya yazabilirsiniz.');
@@ -168,7 +190,9 @@ export default function ScanScreen() {
         const asset = outcome.assets[0];
         setImageUri(asset.uri);
         setImageBase64(asset.base64 ?? null);
-        setResult(null);
+        setText('');
+        setBarcode('');
+        setAnalysis(null);
         setConfirmed(false);
       }
     } catch {
@@ -197,7 +221,7 @@ export default function ScanScreen() {
     }
     setAnalyzing(true);
     setError(null);
-    setResult(null);
+    setAnalysis(null);
     setConfirmed(false);
     try {
       const response = await analyze({
@@ -208,7 +232,7 @@ export default function ScanScreen() {
         ocr_confidence: cleanText ? 0.95 : undefined,
         expected_medication_id: expectedMedication?.id ?? null,
       });
-      setResult(response);
+      setAnalysis({ doseKey: selectedDose?.key ?? null, result: response });
       const usage = medications.find(
         (m) => m.id === response.best_candidate?.medication_id,
       )?.usage_instructions_tr;
@@ -245,6 +269,11 @@ export default function ScanScreen() {
         scheduledFor: selectedDose ? scheduledForToday(selectedDose.time) : null,
       });
       setConfirmed(true);
+      // Do not let this box's data be reused for the next dose.
+      setText('');
+      setBarcode('');
+      setImageBase64(null);
+      setImageUri(null);
       speakTurkish('İlacınız alındı olarak kaydedildi. Afiyet olsun.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Kayıt sırasında hata oluştu.');
@@ -277,7 +306,7 @@ export default function ScanScreen() {
                   onPress={() => {
                     setSelectedDoseKey(dose.key);
                     setSelectedScheduleId(dose.schedule.id);
-                    setResult(null);
+                    setAnalysis(null);
                     setConfirmed(false);
                   }}
                   style={[styles.chip, active && styles.chipActive]}
@@ -343,8 +372,12 @@ export default function ScanScreen() {
               }}
               onBarcodeScanned={({ data }) => {
                 setBarcode(data);
+                setText('');
+                setImageBase64(null);
+                setImageUri(null);
                 setShowScanner(false);
-                setResult(null);
+                setAnalysis(null);
+                setConfirmed(false);
               }}
             />
             <Text style={styles.helperText}>
@@ -366,7 +399,7 @@ export default function ScanScreen() {
           value={text}
           onChangeText={(value) => {
             setText(value);
-            setResult(null);
+            setAnalysis(null);
             setConfirmed(false);
           }}
           placeholder="Örn: Ağrıkes 500 mg Tablet"
@@ -380,7 +413,7 @@ export default function ScanScreen() {
           value={barcode}
           onChangeText={(value) => {
             setBarcode(value);
-            setResult(null);
+            setAnalysis(null);
             setConfirmed(false);
           }}
           placeholder="Örn: 8690000000001"

@@ -54,12 +54,41 @@ class TesseractOcrEngine:
                     self.language,
                     "--psm",
                     "6",
+                    "tsv",
                 ],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=60,
                 check=True,
             )
         except (subprocess.SubprocessError, OSError) as exc:
             raise OcrUnavailableError(f"Tesseract OCR failed: {exc}") from exc
-        return OcrResult(text=completed.stdout.strip(), confidence=None)
+        return parse_tesseract_tsv(completed.stdout)
+
+
+def parse_tesseract_tsv(tsv: str) -> OcrResult:
+    """Rebuild the text lines and average word confidence (0-1) from TSV output.
+
+    The confidence is weighted by word length so stray one-character noise on a
+    package has little influence.
+    """
+    lines: dict[tuple[str, ...], list[str]] = {}
+    weighted = 0.0
+    characters = 0
+    for row in tsv.splitlines()[1:]:
+        fields = row.split("\t")
+        if len(fields) < 12 or fields[0] != "5":  # level 5 rows are words
+            continue
+        word = fields[11].strip()
+        confidence = float(fields[10])
+        if not word or confidence < 0:
+            continue
+        lines.setdefault(tuple(fields[1:5]), []).append(word)
+        weighted += confidence * len(word)
+        characters += len(word)
+    return OcrResult(
+        text="\n".join(" ".join(words) for words in lines.values()),
+        confidence=weighted / characters / 100 if characters else 0.0,
+    )

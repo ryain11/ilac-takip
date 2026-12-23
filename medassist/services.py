@@ -119,6 +119,15 @@ class IntakeService:
                 )
             medication_id = event["detected_medication_id"]
 
+        if schedule_id is not None:
+            schedule = self.schedules.get_schedule(schedule_id)
+            if schedule is None:
+                raise ValueError(f"Schedule {schedule_id} does not exist")
+            if schedule["patient_id"] != patient_id:
+                raise ValueError("Schedule belongs to another patient")
+            if medication_id is not None and schedule["medication_id"] != medication_id:
+                raise ValueError("medication_id does not match the schedule")
+
         return self.intakes.create(
             patient_id=patient_id,
             status=status,
