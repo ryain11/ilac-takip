@@ -133,6 +133,8 @@ CREATE INDEX IF NOT EXISTS idx_intake_patient_time
     ON intake_logs(patient_id, scheduled_for);
 CREATE INDEX IF NOT EXISTS idx_intake_patient_status
     ON intake_logs(patient_id, status);
+CREATE INDEX IF NOT EXISTS idx_intake_analysis
+    ON intake_logs(analysis_event_id);
 
 CREATE TABLE IF NOT EXISTS alerts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

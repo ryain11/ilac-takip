@@ -79,11 +79,20 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(json.loads(out)["status"], "taken")
 
-        code, out, _ = self.run_cli("report", "--patient-id", str(patient_id))
+        code, out, _ = self.run_cli(
+            "report",
+            "--patient-id",
+            str(patient_id),
+            "--start-date",
+            "2026-01-02",
+            "--end-date",
+            "2026-01-02",
+        )
         self.assertEqual(code, 0)
         report = json.loads(out)
         self.assertEqual(report["by_status"]["taken"], 1)
-        self.assertEqual(report["adherence_rate"], 1.0)
+        self.assertGreater(report["by_status"]["missed"], 0)
+        self.assertLess(report["adherence_rate"], 1.0)
 
     def test_mismatch_cli_creates_alert(self):
         self.run_cli("init-db", "--seed")

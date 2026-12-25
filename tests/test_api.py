@@ -99,11 +99,30 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(intake["intake"]["medication_id"], agrikes["id"])
 
         status, summary = self.request(
-            "GET", f"/api/patients/{patient['id']}/summary"
+            "GET",
+            f"/api/patients/{patient['id']}/summary?start_date=2026-01-02&end_date=2026-01-02",
         )
         self.assertEqual(status, 200)
         self.assertEqual(summary["by_status"]["taken"], 1)
-        self.assertEqual(summary["adherence_rate"], 1.0)
+        self.assertGreater(summary["by_status"]["missed"], 0)
+        self.assertLess(summary["adherence_rate"], 1.0)
+
+    def test_duplicate_dose_returns_409(self):
+        _, meds = self.request("GET", "/api/medications")
+        agrikes = next(m for m in meds if m["name"] == "Ağrıkes 500 mg Tablet")
+        patient = self.request("GET", "/api/patients")[1][0]
+        body = {
+            "patient_id": patient["id"],
+            "medication_id": agrikes["id"],
+            "confirmed_by_user": True,
+            "scheduled_for": "2026-01-02T08:00:00Z",
+        }
+        status, _ = self.request("POST", "/api/intakes", body)
+        self.assertEqual(status, 201)
+
+        status, error = self.request("POST", "/api/intakes", body)
+        self.assertEqual(status, 409)
+        self.assertEqual(error["code"], "duplicate_dose")
 
     def test_mismatch_creates_alert_and_intake_rules_are_enforced(self):
         _, meds = self.request("GET", "/api/medications")

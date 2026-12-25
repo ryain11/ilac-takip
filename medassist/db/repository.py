@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 import json
 import re
 import sqlite3
@@ -19,12 +19,69 @@ INTAKE_STATUSES = ("taken", "skipped", "missed", "pending")
 DECISIONS = ("match", "mismatch", "uncertain", "unknown")
 
 
+class DuplicateDoseError(ValueError):
+    code = "duplicate_dose"
+
+
+class AnalysisAlreadyUsedError(ValueError):
+    code = "analysis_already_used"
+
+
 def _iso_date(value: str | date | None) -> str | None:
     if value is None:
         return None
     if isinstance(value, (date, datetime)):
         return value.isoformat()
     return str(value)
+
+
+def _valid_date(value: str | date | None, field_name: str) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        raise ValueError(f"{field_name} must be a date (YYYY-MM-DD)")
+    if isinstance(value, date):
+        return value.isoformat()
+    try:
+        return date.fromisoformat(str(value)).isoformat()
+    except ValueError as exc:
+        raise ValueError(f"{field_name} must be a date (YYYY-MM-DD)") from exc
+
+
+def validate_scheduled_for(value: str | date | datetime | None) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, (date, datetime)):
+        return value.isoformat()
+    text = str(value)
+    try:
+        return date.fromisoformat(text).isoformat()
+    except ValueError:
+        pass
+    try:
+        datetime.fromisoformat(
+            text[:-1] + "+00:00" if text[-1:] in ("Z", "z") else text
+        )
+    except ValueError as exc:
+        raise ValueError("scheduled_for must be an ISO date or datetime") from exc
+    return text
+
+
+def _dose_key(scheduled_for: str) -> str:
+    """Return the instant a dose is scheduled for, so equal instants compare equal."""
+    if len(scheduled_for) == 10:
+        return scheduled_for
+    try:
+        parsed = datetime.fromisoformat(
+            scheduled_for[:-1] + "+00:00"
+            if scheduled_for[-1:] in ("Z", "z")
+            else scheduled_for
+        )
+    except ValueError:
+        return scheduled_for
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+    return parsed.isoformat()
 
 
 def _require_text(value: str, field_name: str) -> str:
@@ -350,13 +407,22 @@ class ScheduleRepository:
         days_of_week: Sequence[int] | None = None,
     ) -> int:
         times = self._validate_times(times_of_day)
-        start = _iso_date(start_date)
-        end = _iso_date(end_date)
-        if end is not None and start is not None and end < start:
+        if not times:
+            raise ValueError("times_of_day must contain at least one time")
+        start = _valid_date(start_date, "start_date")
+        if start is None:
+            raise ValueError("start_date is required")
+        end = _valid_date(end_date, "end_date")
+        if end is not None and end < start:
             raise ValueError("end_date cannot be before start_date")
         if days_of_week is not None:
             days = list(days_of_week)
-            if any(not isinstance(day, int) or day < 1 or day > 7 for day in days):
+            if not days:
+                raise ValueError("days_of_week must not be empty (omit it for every day)")
+            if any(
+                isinstance(day, bool) or not isinstance(day, int) or day < 1 or day > 7
+                for day in days
+            ):
                 raise ValueError("days_of_week values must be integers from 1 to 7")
         else:
             days = None
@@ -540,9 +606,11 @@ class IntakeRepository:
     ) -> int:
         if status not in INTAKE_STATUSES:
             raise ValueError(f"Unsupported intake status: {status}")
+        scheduled_for = validate_scheduled_for(scheduled_for)
         now = utc_now_iso()
         confirmed_at = now if confirmed_by_user else None
         with self.db.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
             if (
                 conn.execute(
                     "SELECT id FROM patients WHERE id = ?", (patient_id,)
@@ -562,6 +630,42 @@ class IntakeRepository:
                     is None
                 ):
                     raise ValueError(f"{label} {value} does not exist")
+            if status == "taken" and analysis_event_id is not None:
+                if conn.execute(
+                    "SELECT id FROM intake_logs WHERE analysis_event_id = ?",
+                    (analysis_event_id,),
+                ).fetchone() is not None:
+                    raise AnalysisAlreadyUsedError(
+                        f"Analysis event {analysis_event_id} was already used for an intake"
+                    )
+            if status == "taken" and scheduled_for is not None:
+                slot = self._slot_rows(conn, patient_id, ("taken", "missed")).get(
+                    (medication_id, _dose_key(scheduled_for))
+                )
+                if slot is not None and slot["status"] == "taken":
+                    raise DuplicateDoseError(
+                        f"Dose at {scheduled_for} is already recorded as taken"
+                    )
+                if slot is not None:
+                    conn.execute(
+                        """
+                        UPDATE intake_logs SET
+                            schedule_id = ?, analysis_event_id = ?, status = 'taken',
+                            confirmed_by_user = ?, confirmed_at = ?, notes = ?,
+                            created_at = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            schedule_id,
+                            analysis_event_id,
+                            int(bool(confirmed_by_user)),
+                            confirmed_at,
+                            notes,
+                            now,
+                            slot["id"],
+                        ),
+                    )
+                    return int(slot["id"])
             cursor = conn.execute(
                 """
                 INSERT INTO intake_logs (
@@ -584,6 +688,53 @@ class IntakeRepository:
                 ),
             )
             return int(cursor.lastrowid)
+
+    @staticmethod
+    def _slot_rows(
+        conn: sqlite3.Connection, patient_id: int, statuses: Sequence[str]
+    ) -> dict[tuple[int | None, str], sqlite3.Row]:
+        placeholders = ",".join("?" for _ in statuses)
+        rows = conn.execute(
+            "SELECT * FROM intake_logs WHERE patient_id = ? "
+            "AND scheduled_for IS NOT NULL "
+            f"AND status IN ({placeholders}) ORDER BY id",
+            (patient_id, *statuses),
+        ).fetchall()
+        slots: dict[tuple[int | None, str], sqlite3.Row] = {}
+        for row in rows:
+            key = (row["medication_id"], _dose_key(row["scheduled_for"]))
+            if key not in slots or row["status"] == "taken":
+                slots[key] = row
+        return slots
+
+    def record_missed(
+        self,
+        patient_id: int,
+        doses: Sequence[tuple[int | None, int | None, str]],
+    ) -> int:
+        """Insert a 'missed' log for each (medication_id, schedule_id, scheduled_for) dose
+        that has no log yet; returns the number of rows created."""
+        now = utc_now_iso()
+        with self.db.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            known = set(self._slot_rows(conn, patient_id, INTAKE_STATUSES))
+            created = 0
+            for medication_id, schedule_id, scheduled_for in doses:
+                key = (medication_id, _dose_key(scheduled_for))
+                if key in known:
+                    continue
+                known.add(key)
+                conn.execute(
+                    """
+                    INSERT INTO intake_logs (
+                        patient_id, schedule_id, medication_id, scheduled_for,
+                        status, confirmed_by_user, created_at
+                    ) VALUES (?, ?, ?, ?, 'missed', 0, ?)
+                    """,
+                    (patient_id, schedule_id, medication_id, scheduled_for, now),
+                )
+                created += 1
+            return created
 
     def get(self, intake_id: int) -> dict[str, Any] | None:
         with self.db.connect() as conn:
@@ -610,14 +761,16 @@ class IntakeRepository:
         start_date: str | date | None = None,
         end_date: str | date | None = None,
     ) -> dict[str, Any]:
+        start = _valid_date(start_date, "start_date")
+        end = _valid_date(end_date, "end_date")
         conditions = ["patient_id = ?"]
         params: list[Any] = [patient_id]
-        if start_date is not None:
-            conditions.append("date(COALESCE(scheduled_for, created_at)) >= date(?)")
-            params.append(_iso_date(start_date))
-        if end_date is not None:
-            conditions.append("date(COALESCE(scheduled_for, created_at)) <= date(?)")
-            params.append(_iso_date(end_date))
+        if start is not None:
+            conditions.append("substr(COALESCE(scheduled_for, created_at), 1, 10) >= ?")
+            params.append(start)
+        if end is not None:
+            conditions.append("substr(COALESCE(scheduled_for, created_at), 1, 10) <= ?")
+            params.append(end)
         where_clause = " AND ".join(conditions)
         with self.db.connect() as conn:
             rows = conn.execute(
@@ -635,8 +788,8 @@ class IntakeRepository:
         )
         return {
             "patient_id": patient_id,
-            "start_date": _iso_date(start_date),
-            "end_date": _iso_date(end_date),
+            "start_date": start,
+            "end_date": end,
             "total_logs": total,
             "by_status": by_status,
             "adherence_rate": adherence_rate,

@@ -17,6 +17,8 @@ from .analyzer.ocr import OcrUnavailableError, TesseractOcrEngine
 from .db.database import Database
 from .db.repository import (
     AlertRepository,
+    AnalysisAlreadyUsedError,
+    DuplicateDoseError,
     IntakeRepository,
     MedicationRepository,
     PatientRepository,
@@ -229,6 +231,8 @@ class ApiRequestHandler(BaseHTTPRequestHandler):
                 return
 
             self._send_json(404, {"error": "Not found"})
+        except (DuplicateDoseError, AnalysisAlreadyUsedError) as exc:
+            self._send_json(409, {"error": str(exc), "code": exc.code})
         except (ValueError, OcrUnavailableError, FileNotFoundError) as exc:
             self._send_json(400, {"error": str(exc)})
         except Exception as exc:  # pragma: no cover - defensive API boundary
