@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, time, timedelta
 from typing import Any
 
 from .analyzer.engine import MedicationAnalyzer
@@ -16,7 +16,21 @@ from .db.repository import (
     MedicationRepository,
     PatientRepository,
     ScheduleRepository,
+    validate_scheduled_for,
 )
+
+MISSED_DOSE_GRACE = timedelta(hours=1)
+
+
+def _schedule_covers(schedule: dict[str, Any], day: str) -> bool:
+    if not schedule["is_active"]:
+        return False
+    if day < schedule["start_date"]:
+        return False
+    if schedule["end_date"] is not None and day > schedule["end_date"]:
+        return False
+    days = schedule["days_of_week"]
+    return days is None or date.fromisoformat(day).isoweekday() in days
 
 
 @dataclass(frozen=True)
@@ -99,6 +113,7 @@ class IntakeService:
             raise ValueError(f"Patient {patient_id} does not exist")
         if status == "taken" and not confirmed_by_user:
             raise ValueError("A 'taken' intake must be confirmed by the user")
+        scheduled_for = validate_scheduled_for(scheduled_for)
 
         if analysis_event_id is not None:
             event = self.analyses.get(analysis_event_id)
@@ -119,6 +134,9 @@ class IntakeService:
                 )
             medication_id = event["detected_medication_id"]
 
+        if status == "taken" and scheduled_for is None:
+            raise ValueError("A 'taken' intake needs scheduled_for")
+
         if schedule_id is not None:
             schedule = self.schedules.get_schedule(schedule_id)
             if schedule is None:
@@ -127,6 +145,22 @@ class IntakeService:
                 raise ValueError("Schedule belongs to another patient")
             if medication_id is not None and schedule["medication_id"] != medication_id:
                 raise ValueError("medication_id does not match the schedule")
+            if medication_id is None:
+                medication_id = schedule["medication_id"]
+            if status == "taken" and not _schedule_covers(schedule, scheduled_for[:10]):
+                raise ValueError(f"Medication is not scheduled on {scheduled_for[:10]}")
+
+        if status == "taken" and schedule_id is None:
+            if medication_id is None:
+                raise ValueError("A 'taken' intake needs a medication or a schedule")
+            day = scheduled_for[:10]
+            schedules = self.schedules.list_for_patient(patient_id, active_only=True)
+            if not any(
+                schedule["medication_id"] == medication_id
+                and _schedule_covers(schedule, day)
+                for schedule in schedules
+            ):
+                raise ValueError(f"Medication is not scheduled on {day}")
 
         return self.intakes.create(
             patient_id=patient_id,
@@ -148,6 +182,33 @@ class IntakeService:
     ) -> dict[str, Any]:
         if self.patients.get_patient(patient_id) is None:
             raise ValueError(f"Patient {patient_id} does not exist")
+        self._record_missed_doses(patient_id)
         return self.intakes.adherence_summary(
             patient_id, start_date=start_date, end_date=end_date
         )
+
+    def _record_missed_doses(self, patient_id: int) -> int:
+        now = datetime.now().astimezone()
+        today = now.date()
+        doses: list[tuple[int | None, int | None, str]] = []
+        for schedule in self.schedules.list_for_patient(patient_id, active_only=True):
+            day = date.fromisoformat(schedule["start_date"])
+            last = today
+            if schedule["end_date"] is not None:
+                last = min(today, date.fromisoformat(schedule["end_date"]))
+            while day <= last:
+                if _schedule_covers(schedule, day.isoformat()):
+                    for time_text in schedule["times_of_day"]:
+                        slot = datetime.combine(
+                            day, time.fromisoformat(time_text)
+                        ).astimezone()
+                        if slot + MISSED_DOSE_GRACE <= now:
+                            doses.append(
+                                (
+                                    schedule["medication_id"],
+                                    schedule["id"],
+                                    slot.isoformat(),
+                                )
+                            )
+                day += timedelta(days=1)
+        return self.intakes.record_missed(patient_id, doses)
