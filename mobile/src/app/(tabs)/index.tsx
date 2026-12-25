@@ -1,5 +1,5 @@
 import { useRouter } from 'expo-router';
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 
 import {
@@ -13,15 +13,18 @@ import {
 } from '../../components/ui';
 import {
   currentMinutes,
+  DUE_WINDOW_MINUTES,
+  dueDose,
   formatTurkishDate,
   isDoseTaken,
   nextDose,
   timeToMinutes,
   todayDoses,
 } from '../../lib/schedule';
-import { reminderSentence } from '../../lib/speech';
+import { reminderSentence, upcomingSentence } from '../../lib/speech';
 import { useApp } from '../../lib/store';
 import { colors, fontSize, spacing } from '../../lib/theme';
+import type { DoseItem } from '../../lib/types';
 
 export default function HomeScreen() {
   const router = useRouter();
@@ -34,24 +37,28 @@ export default function HomeScreen() {
     setSelectedDoseKey,
   } = useApp();
 
-  const doses = useMemo(() => todayDoses(schedules), [schedules]);
-  const next = useMemo(() => nextDose(doses, intakes), [doses, intakes]);
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(new Date()), 30000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const doses = useMemo(() => todayDoses(schedules, now), [schedules, now]);
+  const due = useMemo(() => dueDose(doses, intakes, now), [doses, intakes, now]);
+  const next = useMemo(() => nextDose(doses, intakes, now), [doses, intakes, now]);
   const overdue = useMemo(() => {
-    const now = currentMinutes();
+    const minutes = currentMinutes(now);
     return doses.find(
-      (dose) => timeToMinutes(dose.time) < now && !isDoseTaken(dose, intakes),
+      (dose) => timeToMinutes(dose.time) < minutes && !isDoseTaken(dose, intakes, now),
     );
-  }, [doses, intakes]);
+  }, [doses, intakes, now]);
 
-  const highlight = next ?? overdue ?? null;
-  const isOverdue = !next && Boolean(overdue);
-  const activeDose = highlight ?? doses[0] ?? null;
+  const highlight = due ?? next ?? overdue ?? null;
+  const isOverdue = !due && !next && Boolean(overdue);
 
-  const openScanner = (dose: typeof highlight) => {
-    if (dose) {
-      setSelectedScheduleId(dose.schedule.id);
-      setSelectedDoseKey(dose.key);
-    }
+  const openScanner = (dose: DoseItem | null) => {
+    setSelectedScheduleId(dose?.schedule.id ?? null);
+    setSelectedDoseKey(dose?.key ?? null);
     router.push('/(tabs)/scan');
   };
 
@@ -75,7 +82,7 @@ export default function HomeScreen() {
   return (
     <Screen>
       <ScreenHeader
-        eyebrow={formatTurkishDate()}
+        eyebrow={formatTurkishDate(now)}
         title={`Merhaba, ${patient?.full_name?.split(' ')[0] ?? 'Hoş geldiniz'}`}
         subtitle="Bugünkü ilaç planınız aşağıda. Sesli dinlemek için 🔊 düğmesine basın."
       />
@@ -83,12 +90,12 @@ export default function HomeScreen() {
       <Card tone={isOverdue ? 'warning' : highlight ? 'default' : 'success'}>
         <View style={styles.cardTopRow}>
           <Text style={styles.cardEyebrow}>
-            {isOverdue ? 'GECİKMİŞ İLAÇ' : 'SIRADAKİ İLAÇ'}
+            {due ? 'İlaç saatiniz geldi' : isOverdue ? 'GECİKMİŞ İLAÇ' : 'SIRADAKİ İLAÇ'}
           </Text>
           {highlight ? (
             <Badge
-              label={isDoseTaken(highlight, intakes) ? 'Alındı' : isOverdue ? 'Gecikti' : 'Bekliyor'}
-              tone={isDoseTaken(highlight, intakes) ? 'success' : isOverdue ? 'danger' : 'primary'}
+              label={isOverdue ? 'Gecikti' : 'Bekliyor'}
+              tone={isOverdue ? 'danger' : 'primary'}
             />
           ) : null}
         </View>
@@ -120,11 +127,15 @@ export default function HomeScreen() {
           title="İlacımı Tara"
           subtitle="Kutuyu kameraya gösterin"
           icon="📷"
-          onPress={() => openScanner(activeDose)}
+          onPress={() => openScanner(highlight)}
         />
         <SpeakButton
           title="Hatırlatıcıyı Dinle"
-          text={reminderSentence(highlight?.medication.name)}
+          text={
+            due && highlight
+              ? reminderSentence(highlight.medication.name)
+              : upcomingSentence(highlight?.medication.name, highlight?.time)
+          }
         />
       </Card>
 
@@ -135,8 +146,9 @@ export default function HomeScreen() {
         </Card>
       ) : (
         doses.map((dose) => {
-          const taken = isDoseTaken(dose, intakes);
-          const late = !taken && timeToMinutes(dose.time) < currentMinutes();
+          const taken = isDoseTaken(dose, intakes, now);
+          const late =
+            !taken && timeToMinutes(dose.time) + DUE_WINDOW_MINUTES <= currentMinutes(now);
           return (
             <Card key={dose.key} style={styles.doseCard}>
               <View style={styles.doseRow}>

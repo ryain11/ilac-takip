@@ -249,6 +249,13 @@ export function analyzeLocally(input: AnalyzeInput): AnalyzeResult {
   const matchesExpected =
     expectedId !== null && best ? best.medication_id === expectedId : null;
 
+  const alsoDueIds = input.also_due_medication_ids ?? [];
+  const alsoDue =
+    best !== null &&
+    expectedId !== null &&
+    best.medication_id !== expectedId &&
+    alsoDueIds.includes(best.medication_id);
+
   let decision: AnalyzeResult['decision'];
   let reasons: string[];
   if (!best) {
@@ -257,6 +264,9 @@ export function analyzeLocally(input: AnalyzeInput): AnalyzeResult {
   } else if (problems.length > 0) {
     decision = 'uncertain';
     reasons = problems;
+  } else if (alsoDue) {
+    decision = 'match';
+    reasons = ['also_due_medication'];
   } else if (matchesExpected === false) {
     decision = 'mismatch';
     reasons = ['expected_medication_mismatch'];

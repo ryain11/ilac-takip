@@ -1,6 +1,6 @@
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as ImagePicker from 'expo-image-picker';
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
@@ -20,13 +20,14 @@ import {
   ScreenHeader,
   SpeakButton,
 } from '../../components/ui';
+import { ApiError } from '../../lib/api';
 import {
-  currentMinutes,
+  isDoseTaken,
+  scanDose,
   scheduledForToday,
-  timeToMinutes,
   todayDoses,
 } from '../../lib/schedule';
-import { resultSentence, speakTurkish } from '../../lib/speech';
+import { alsoDueSentence, resultSentence, speakTurkish } from '../../lib/speech';
 import { useApp } from '../../lib/store';
 import { colors, decisionStyles, fontSize, radius, spacing } from '../../lib/theme';
 import type { AnalyzeResult, DoseItem } from '../../lib/types';
@@ -57,8 +58,24 @@ function reasonLabel(code: string) {
     ambiguous: 'Birden fazla ilaç benzer',
     ambiguous_candidates: 'Birden fazla ilaç benzer',
     barcode_text_conflict: 'Barkod ve kutudaki yazı farklı',
+    also_due_medication: 'Aynı saatte başka ilacınız da var',
   };
   return labels[code] ?? code;
+}
+
+function alsoDueDoseFor(doses: DoseItem[], dose: DoseItem | null, result: AnalyzeResult | null) {
+  if (!dose || !result?.reasons.includes('also_due_medication')) return null;
+  const detectedId = result.best_candidate?.medication_id ?? null;
+  return (
+    doses.find((item) => item.time === dose.time && item.medication.id === detectedId) ?? null
+  );
+}
+
+function scanErrorMessage(err: unknown) {
+  if (err instanceof ApiError && err.serverMessage?.toLowerCase().includes('tesseract')) {
+    return 'Sunucuda OCR motoru (Tesseract) kurulu değil. Kutudaki ilacın adını aşağıdaki metin alanına yazarak tekrar deneyin.';
+  }
+  return err instanceof Error ? err.message : 'Analiz sırasında hata oluştu.';
 }
 
 export default function ScanScreen() {
@@ -66,6 +83,7 @@ export default function ScanScreen() {
     patient,
     schedules,
     medications,
+    intakes,
     selectedScheduleId,
     selectedDoseKey,
     setSelectedDoseKey,
@@ -75,20 +93,13 @@ export default function ScanScreen() {
   } = useApp();
   const [cameraPermission, requestCameraPermission] = useCameraPermissions();
 
-  const doses = useMemo<DoseItem[]>(() => {
-    const planned = todayDoses(schedules);
-    if (planned.length > 0) return planned;
-    return schedules.flatMap((schedule) =>
-      schedule.medication
-        ? schedule.times_of_day.map((time) => ({
-            key: `${schedule.id}-${time}`,
-            time,
-            schedule,
-            medication: schedule.medication!,
-          }))
-        : [],
-    );
-  }, [schedules]);
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(new Date()), 30000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const doses = useMemo(() => todayDoses(schedules, now), [schedules, now]);
 
   const [text, setText] = useState('');
   const [barcode, setBarcode] = useState('');
@@ -97,32 +108,52 @@ export default function ScanScreen() {
   const [showScanner, setShowScanner] = useState(false);
   const [analyzing, setAnalyzing] = useState(false);
   const [analysis, setAnalysis] = useState<{
-    doseKey: string | null;
+    dose: DoseItem | null;
     result: AnalyzeResult;
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
-  const [confirmed, setConfirmed] = useState(false);
+  // Bumped whenever the inputs change, so an analysis still running is discarded.
+  const inputVersion = useRef(0);
 
-  const selectedDose = useMemo(() => {
-    const explicit = selectedDoseKey
-      ? doses.find((dose) => dose.key === selectedDoseKey)
-      : undefined;
-    if (explicit) return explicit;
-    const bySchedule = selectedScheduleId
-      ? doses.filter((dose) => dose.schedule.id === selectedScheduleId)
-      : [];
-    return (
-      bySchedule.find((dose) => timeToMinutes(dose.time) >= currentMinutes()) ??
-      bySchedule[0] ??
-      doses[0] ??
-      null
-    );
-  }, [doses, selectedDoseKey, selectedScheduleId]);
-  const expectedMedication = selectedDose?.medication ?? null;
+  const invalidateAnalysis = useCallback(() => {
+    inputVersion.current += 1;
+    setAnalysis(null);
+  }, []);
+
+  useEffect(() => {
+    invalidateAnalysis();
+  }, [selectedDoseKey, selectedScheduleId, invalidateAnalysis]);
+
+  const selectedDose = useMemo(
+    () =>
+      scanDose(
+        doses,
+        intakes,
+        { doseKey: selectedDoseKey, scheduleId: selectedScheduleId },
+        now,
+      ),
+    [doses, intakes, now, selectedDoseKey, selectedScheduleId],
+  );
+
   // A result only applies to the dose it was checked against.
-  const result =
-    analysis && analysis.doseKey === (selectedDose?.key ?? null) ? analysis.result : null;
+  const currentAnalysis =
+    analysis &&
+    (analysis.dose
+      ? analysis.dose.key === selectedDose?.key || isDoseTaken(analysis.dose, intakes, now)
+      : selectedDose === null)
+      ? analysis
+      : null;
+  const result = currentAnalysis?.result ?? null;
+  const analysisDose = currentAnalysis?.dose ?? null;
+  const alsoDueDose = alsoDueDoseFor(doses, analysisDose, result);
+  // The dose this scan can record: the also-due dose when the box is that one.
+  const confirmTarget = !result
+    ? null
+    : result.reasons.includes('also_due_medication')
+      ? alsoDueDose
+      : analysisDose;
+  const confirmed = Boolean(confirmTarget && isDoseTaken(confirmTarget, intakes, now));
 
   const detectedMedication = useMemo(
     () => medications.find((m) => m.id === result?.best_candidate?.medication_id) ?? null,
@@ -135,13 +166,14 @@ export default function ScanScreen() {
 
   const sentence = useMemo(() => {
     if (!result) return '';
+    if (alsoDueDose) return alsoDueSentence(alsoDueDose.medication.name, alsoDueDose.time);
     return resultSentence(
       result.decision,
       result.best_candidate?.name ?? detectedMedication?.name,
       expectedMedicationFromResult?.name,
       detectedMedication?.usage_instructions_tr,
     );
-  }, [detectedMedication, expectedMedicationFromResult, result]);
+  }, [alsoDueDose, detectedMedication, expectedMedicationFromResult, result]);
 
   const takePhoto = async () => {
     setError(null);
@@ -162,8 +194,7 @@ export default function ScanScreen() {
         setImageBase64(asset.base64 ?? null);
         setText('');
         setBarcode('');
-        setAnalysis(null);
-        setConfirmed(false);
+        invalidateAnalysis();
         if (!asset.base64) {
           setError('Fotoğraf verisi alınamadı. Kutudaki metni aşağıya yazabilirsiniz.');
         }
@@ -192,8 +223,7 @@ export default function ScanScreen() {
         setImageBase64(asset.base64 ?? null);
         setText('');
         setBarcode('');
-        setAnalysis(null);
-        setConfirmed(false);
+        invalidateAnalysis();
       }
     } catch {
       setError('Galeri açılamadı.');
@@ -219,10 +249,25 @@ export default function ScanScreen() {
       setError('Lütfen ilacı kamerayla çekin, barkod okutun veya kutudaki metni yazın.');
       return;
     }
+    const dose = selectedDose;
+    const alsoDueIds = dose
+      ? Array.from(
+          new Set(
+            doses
+              .filter(
+                (item) =>
+                  item.time === dose.time &&
+                  item.medication.id !== dose.medication.id &&
+                  !isDoseTaken(item, intakes, now),
+              )
+              .map((item) => item.medication.id),
+          ),
+        )
+      : [];
+    invalidateAnalysis();
+    const version = inputVersion.current;
     setAnalyzing(true);
     setError(null);
-    setAnalysis(null);
-    setConfirmed(false);
     try {
       const response = await analyze({
         patient_id: patient?.id,
@@ -230,45 +275,43 @@ export default function ScanScreen() {
         barcode: cleanBarcode || undefined,
         image_base64: !cleanText && !cleanBarcode ? imageBase64 ?? undefined : undefined,
         ocr_confidence: cleanText ? 0.95 : undefined,
-        expected_medication_id: expectedMedication?.id ?? null,
+        expected_medication_id: dose?.medication.id ?? null,
+        also_due_medication_ids: alsoDueIds,
       });
-      setAnalysis({ doseKey: selectedDose?.key ?? null, result: response });
+      if (version !== inputVersion.current) return;
+      setAnalysis({ dose, result: response });
+      const alsoDue = alsoDueDoseFor(doses, dose, response);
       const usage = medications.find(
         (m) => m.id === response.best_candidate?.medication_id,
       )?.usage_instructions_tr;
       speakTurkish(
-        resultSentence(
-          response.decision,
-          response.best_candidate?.name,
-          expectedMedication?.name,
-          usage,
-        ),
+        alsoDue
+          ? alsoDueSentence(alsoDue.medication.name, alsoDue.time)
+          : resultSentence(
+              response.decision,
+              response.best_candidate?.name,
+              dose?.medication.name,
+              usage,
+            ),
       );
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Analiz sırasında hata oluştu.';
-      if (message.toLocaleLowerCase('tr-TR').includes('tesseract')) {
-        setError(
-          'Sunucuda OCR motoru (Tesseract) kurulu değil. Kutudaki ilacın adını aşağıdaki metin alanına yazarak tekrar deneyin.',
-        );
-      } else {
-        setError(message);
-      }
+      if (version !== inputVersion.current) return;
+      setError(scanErrorMessage(err));
     } finally {
       setAnalyzing(false);
     }
   };
 
   const handleConfirm = async () => {
-    if (!result || confirmed) return;
+    if (!result || !confirmTarget || confirmed) return;
     setConfirming(true);
     setError(null);
     try {
       await confirmIntake({
         result,
-        scheduleId: selectedDose?.schedule.id ?? null,
-        scheduledFor: selectedDose ? scheduledForToday(selectedDose.time) : null,
+        scheduleId: confirmTarget.schedule.id,
+        scheduledFor: scheduledForToday(confirmTarget.time),
       });
-      setConfirmed(true);
       // Do not let this box's data be reused for the next dose.
       setText('');
       setBarcode('');
@@ -306,8 +349,6 @@ export default function ScanScreen() {
                   onPress={() => {
                     setSelectedDoseKey(dose.key);
                     setSelectedScheduleId(dose.schedule.id);
-                    setAnalysis(null);
-                    setConfirmed(false);
                   }}
                   style={[styles.chip, active && styles.chipActive]}
                 >
@@ -326,7 +367,9 @@ export default function ScanScreen() {
           <Text style={styles.helperText}>
             Beklenen ilaç: {selectedDose.medication.name} ({selectedDose.schedule.dose_amount})
           </Text>
-        ) : null}
+        ) : (
+          <Text style={styles.helperText}>Bugün için planlı bir doz yok.</Text>
+        )}
       </Card>
 
       <Card>
@@ -368,7 +411,7 @@ export default function ScanScreen() {
               style={styles.camera}
               facing="back"
               barcodeScannerSettings={{
-                barcodeTypes: ['ean13', 'ean8', 'qr', 'code128', 'upc_a', 'upc_e'],
+                barcodeTypes: ['ean13', 'ean8', 'qr', 'code128', 'upc_a', 'upc_e', 'datamatrix'],
               }}
               onBarcodeScanned={({ data }) => {
                 setBarcode(data);
@@ -376,8 +419,7 @@ export default function ScanScreen() {
                 setImageBase64(null);
                 setImageUri(null);
                 setShowScanner(false);
-                setAnalysis(null);
-                setConfirmed(false);
+                invalidateAnalysis();
               }}
             />
             <Text style={styles.helperText}>
@@ -399,8 +441,7 @@ export default function ScanScreen() {
           value={text}
           onChangeText={(value) => {
             setText(value);
-            setAnalysis(null);
-            setConfirmed(false);
+            invalidateAnalysis();
           }}
           placeholder="Örn: Ağrıkes 500 mg Tablet"
           placeholderTextColor="#73839B"
@@ -413,12 +454,11 @@ export default function ScanScreen() {
           value={barcode}
           onChangeText={(value) => {
             setBarcode(value);
-            setAnalysis(null);
-            setConfirmed(false);
+            invalidateAnalysis();
           }}
           placeholder="Örn: 8690000000001"
           placeholderTextColor="#73839B"
-          keyboardType="number-pad"
+          autoCapitalize="none"
           accessibilityLabel="Barkod numarası"
         />
         <Text style={styles.helperText}>
@@ -473,6 +513,11 @@ export default function ScanScreen() {
                 {'\n'}Bu ilacı almayın. Yakınınıza uyarı kaydedildi.
               </Text>
             ) : null}
+            {alsoDueDose ? (
+              <Text style={styles.resultWarning}>
+                Bu da {alsoDueDose.time} ilacınız: {alsoDueDose.medication.name}.
+              </Text>
+            ) : null}
             {result.decision === 'match' && detectedMedication?.usage_instructions_tr ? (
               <Text style={styles.resultUsage}>
                 {detectedMedication.usage_instructions_tr}
@@ -494,7 +539,15 @@ export default function ScanScreen() {
             <SpeakButton title="Sonucu Tekrar Dinle" text={sentence} />
           </Card>
 
-          {result.decision === 'match' && result.approval_allowed ? (
+          {result.decision === 'match' && result.approval_allowed && !confirmTarget ? (
+            <Card tone="warning">
+              <Text style={styles.resultWarning}>
+                Bu ilaç için şu an planlı bir doz yok. Kayıt yapılmayacak.
+              </Text>
+            </Card>
+          ) : null}
+
+          {result.decision === 'match' && result.approval_allowed && confirmTarget ? (
             <Card tone="success">
               <Text style={styles.confirmTitle}>
                 {confirmed ? 'İlaç alındı olarak kaydedildi' : 'İlacı aldınız mı?'}

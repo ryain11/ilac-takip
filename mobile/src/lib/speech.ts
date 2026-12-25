@@ -23,6 +23,17 @@ export function reminderSentence(medicationName?: string) {
   return 'İlaç saatiniz geldi. Lütfen ilacınızı kameraya gösterin.';
 }
 
+export function upcomingSentence(medicationName?: string, time?: string) {
+  if (medicationName && time) {
+    return `${time} saatindeki ilacınız: ${medicationName}.`;
+  }
+  return 'Şu an alınacak bir ilacınız yok.';
+}
+
+export function alsoDueSentence(medicationName: string, time: string) {
+  return `Bu da ${time} ilacınız. ${medicationName}.`;
+}
+
 export function resultSentence(
   decision: 'match' | 'mismatch' | 'uncertain' | 'unknown',
   detectedName?: string | null,
