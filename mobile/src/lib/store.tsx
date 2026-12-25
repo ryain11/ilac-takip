@@ -8,7 +8,7 @@ import React, {
   useState,
 } from 'react';
 
-import { api } from './api';
+import { api, ApiError } from './api';
 import {
   analyzeLocally,
   DEMO_ALERTS,
@@ -17,7 +17,7 @@ import {
   DEMO_SCHEDULES,
   demoSummary,
 } from './demo';
-import { localDateKey, scheduledForToday } from './schedule';
+import { localDateKey, todayDoses } from './schedule';
 import type {
   AdherenceSummary,
   Alert,
@@ -33,6 +33,7 @@ interface AppContextValue {
   loading: boolean;
   refreshing: boolean;
   demoMode: boolean;
+  offline: boolean;
   error: string | null;
   patient: Patient | null;
   medications: Medication[];
@@ -74,6 +75,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [demoMode, setDemoMode] = useState(false);
+  const [offline, setOffline] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [patient, setPatient] = useState<Patient | null>(null);
   const [medications, setMedications] = useState<Medication[]>([]);
@@ -95,7 +97,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setIntakes([]);
     setAlerts(DEMO_ALERTS);
     setSummary(demoSummary([]));
-    setSelectedScheduleId(DEMO_SCHEDULES[0]?.id ?? null);
+    setSelectedScheduleId(null);
     setSelectedDoseKey(null);
   }, []);
 
@@ -121,9 +123,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setSummary(patientSummary);
       hasServerData.current = true;
       setDemoMode(false);
+      setOffline(false);
       setError(null);
-      setSelectedScheduleId((current) => current ?? patientSchedules[0]?.id ?? null);
     } catch (err) {
+      setOffline(true);
       if (hasServerData.current) {
         setError(`Sunucuya ulaşılamadı, son alınan veriler gösteriliyor. (${messageOf(err)})`);
       } else {
@@ -207,8 +210,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (patientId === undefined) throw new Error('Hasta kaydı bulunamadı.');
       const medicationId = result.best_candidate?.medication_id ?? null;
       const schedule = schedules.find((item) => item.id === scheduleId);
-      const time = schedule?.times_of_day[0];
-      const when = scheduledFor ?? (time ? scheduledForToday(time) : new Date().toISOString());
+      const doseTime = scheduledFor?.slice(11, 16) ?? '';
+      const plannedToday = Boolean(
+        schedule && todayDoses([schedule]).some((dose) => dose.time === doseTime),
+      );
+      if (!schedule || !plannedToday || schedule.medication_id !== medicationId) {
+        throw new Error('Bu ilaç bugün için planlı değil. Kayıt yapılmadı.');
+      }
+      const when = scheduledFor ?? null;
 
       const isLocalResult =
         result.engine_version === 'demo-local' || (result.event_id ?? 0) <= 0;
@@ -218,15 +227,27 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (isLocalResult) {
           throw new Error('Bu sonuç demo verilerine ait. Lütfen ilacı tekrar kontrol edin.');
         }
-        await api.recordIntake({
-          patient_id: patientId,
-          status: 'taken',
-          medication_id: medicationId,
-          schedule_id: scheduleId ?? null,
-          analysis_event_id: result.event_id,
-          scheduled_for: when,
-          confirmed_by_user: true,
-        });
+        try {
+          const response = await api.recordIntake({
+            patient_id: patientId,
+            status: 'taken',
+            medication_id: medicationId,
+            schedule_id: scheduleId ?? null,
+            analysis_event_id: result.event_id,
+            scheduled_for: when,
+            confirmed_by_user: true,
+          });
+          // Saved on the server: keep it locally even if the refresh below fails.
+          if (response.intake) {
+            const saved = response.intake;
+            setIntakes((previous) => [saved, ...previous.filter((item) => item.id !== saved.id)]);
+          }
+        } catch (err) {
+          if (err instanceof ApiError && err.status === 409) {
+            await reloadSecondary(patientId).catch(() => {});
+          }
+          throw err;
+        }
         await reloadSecondary(patientId).catch(() => {});
         return;
       }
@@ -258,6 +279,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       loading,
       refreshing,
       demoMode,
+      offline,
       error,
       patient,
       medications,
@@ -282,6 +304,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       error,
       intakes,
       loading,
+      offline,
       medications,
       patient,
       refresh,

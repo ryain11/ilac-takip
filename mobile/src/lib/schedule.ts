@@ -82,6 +82,8 @@ export function isDoseTaken(dose: DoseItem, intakes: IntakeLog[], date: Date = n
   });
 }
 
+export const DUE_WINDOW_MINUTES = 60;
+
 export function nextDose(
   doses: DoseItem[],
   intakes: IntakeLog[],
@@ -93,6 +95,60 @@ export function nextDose(
       (dose) => timeToMinutes(dose.time) >= now && !isDoseTaken(dose, intakes, date),
     ) ?? null
   );
+}
+
+export function dueDose(
+  doses: DoseItem[],
+  intakes: IntakeLog[],
+  date: Date = new Date(),
+): DoseItem | null {
+  const now = currentMinutes(date);
+  return (
+    doses.find((dose) => {
+      const time = timeToMinutes(dose.time);
+      return (
+        time <= now &&
+        now < time + DUE_WINDOW_MINUTES &&
+        !isDoseTaken(dose, intakes, date)
+      );
+    }) ?? null
+  );
+}
+
+export function nearestDose(
+  doses: DoseItem[],
+  date: Date = new Date(),
+): DoseItem | null {
+  const now = currentMinutes(date);
+  let best: DoseItem | null = null;
+  let bestDistance = Infinity;
+  for (const dose of doses) {
+    const distance = Math.abs(timeToMinutes(dose.time) - now);
+    if (distance < bestDistance) {
+      best = dose;
+      bestDistance = distance;
+    }
+  }
+  return best;
+}
+
+export function scanDose(
+  doses: DoseItem[],
+  intakes: IntakeLog[],
+  selection: { doseKey: string | null; scheduleId: number | null },
+  date: Date = new Date(),
+): DoseItem | null {
+  const open = doses.filter((dose) => !isDoseTaken(dose, intakes, date));
+  if (selection.doseKey) {
+    const explicit = open.find((dose) => dose.key === selection.doseKey);
+    if (explicit) return explicit;
+  } else if (selection.scheduleId !== null) {
+    return nearestDose(
+      open.filter((dose) => dose.schedule.id === selection.scheduleId),
+      date,
+    );
+  }
+  return nearestDose(open, date);
 }
 
 export function scheduledForToday(time: string, date: Date = new Date()) {

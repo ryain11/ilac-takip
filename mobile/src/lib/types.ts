@@ -81,6 +81,7 @@ export interface AnalyzeInput {
   image_base64?: string;
   ocr_confidence?: number;
   expected_medication_id?: number | null;
+  also_due_medication_ids?: number[];
 }
 
 export type IntakeStatus = 'taken' | 'skipped' | 'missed' | 'pending';

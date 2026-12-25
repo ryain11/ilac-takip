@@ -10,6 +10,7 @@ import {
   ScreenHeader,
   SpeakButton,
 } from '../../components/ui';
+import { todayDoses } from '../../lib/schedule';
 import { useApp } from '../../lib/store';
 import { colors, fontSize, radius, spacing } from '../../lib/theme';
 import type { Medication, Schedule } from '../../lib/types';
@@ -23,7 +24,7 @@ interface MedicationPlan {
 
 export default function MedicationsScreen() {
   const router = useRouter();
-  const { medications, schedules, setSelectedScheduleId } = useApp();
+  const { medications, schedules, setSelectedScheduleId, setSelectedDoseKey } = useApp();
 
   const plans = useMemo<MedicationPlan[]>(() => {
     const byId = new Map<number, Schedule[]>();
@@ -43,8 +44,13 @@ export default function MedicationsScreen() {
     });
   }, [medications, schedules]);
 
-  const openScanner = (scheduleId: number | undefined) => {
-    if (scheduleId !== undefined) setSelectedScheduleId(scheduleId);
+  const openScanner = (plan: MedicationPlan) => {
+    const scheduleId =
+      plan.schedules.find((schedule) => todayDoses([schedule]).length > 0)?.id ??
+      plan.schedules[0]?.id ??
+      null;
+    setSelectedDoseKey(null);
+    setSelectedScheduleId(scheduleId);
     router.push('/(tabs)/scan');
   };
 
@@ -126,7 +132,7 @@ export default function MedicationsScreen() {
               subtitle="Kutuyu kameraya gösterin"
               icon="📷"
               variant="ghost"
-              onPress={() => openScanner(plan.schedules[0]?.id)}
+              onPress={() => openScanner(plan)}
             />
           </Card>
         ))

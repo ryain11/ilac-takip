@@ -49,7 +49,18 @@ const INTAKE_TONES: Record<
 };
 
 export default function CaregiverScreen() {
-  const { patient, medications, alerts, intakes, summary, demoMode, refreshing, refresh } = useApp();
+  const {
+    patient,
+    medications,
+    alerts,
+    intakes,
+    summary,
+    demoMode,
+    offline,
+    refreshing,
+    refresh,
+  } = useApp();
+  const unreachable = demoMode || offline;
   const caregivers = patient?.caregivers ?? [];
   const rate = summary.adherence_rate;
   const rateLabel = rate === null ? '—' : `%${Math.round(rate * 100)}`;
@@ -68,22 +79,24 @@ export default function CaregiverScreen() {
         subtitle="Hasta yakınınızın görebileceği özet: ilaç uyumu, uyarılar ve bildirim kuyruğu."
       />
 
-      <Card tone={demoMode ? 'warning' : 'success'}>
+      <Card tone={unreachable ? 'warning' : 'success'}>
         <View style={styles.rowBetween}>
           <Text style={styles.cardTitle}>Sunucu Bağlantısı</Text>
           <Badge
-            label={demoMode ? 'Demo' : 'Bağlı'}
-            tone={demoMode ? 'warning' : 'success'}
+            label={demoMode ? 'Demo' : offline ? 'Bağlantı yok' : 'Bağlı'}
+            tone={unreachable ? 'warning' : 'success'}
           />
         </View>
         <Text style={styles.meta}>API adresi: {API_URL}</Text>
         <Text style={styles.bodyText}>
           {demoMode
             ? 'Yerel sunucuya ulaşılamadığı için örnek veriler gösteriliyor. Sunucuyu başlatıp yenileyin.'
-            : 'MedAssist sunucusuna bağlısınız. Analizler ve onaylı ilaç kayıtları sunucudaki SQLite veritabanına yazılır.'}
+            : offline
+              ? 'Sunucuya ulaşılamıyor. Son alınan veriler gösteriliyor. Bağlantı geldiğinde yenileyin.'
+              : 'MedAssist sunucusuna bağlısınız. Analizler ve onaylı ilaç kayıtları sunucudaki SQLite veritabanına yazılır.'}
         </Text>
         <BigButton
-          title={demoMode ? 'Sunucuya Bağlanmayı Dene' : 'Verileri Yenile'}
+          title={unreachable ? 'Sunucuya Bağlanmayı Dene' : 'Verileri Yenile'}
           icon="🔄"
           variant="secondary"
           onPress={() => void refresh()}

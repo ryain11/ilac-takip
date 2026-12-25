@@ -18,13 +18,42 @@ export const API_URL = (
   process.env.EXPO_PUBLIC_API_URL ?? `http://${defaultHost}:8080`
 ).replace(/\/$/, '');
 
+const API_KEY = process.env.EXPO_PUBLIC_API_KEY?.trim() || null;
+
 export class ApiError extends Error {
   status?: number;
-  constructor(message: string, status?: number) {
+  code?: string;
+  serverMessage?: string;
+  constructor(message: string, status?: number, code?: string, serverMessage?: string) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
+    this.code = code;
+    this.serverMessage = serverMessage;
   }
+}
+
+const CODE_MESSAGES: Record<string, string> = {
+  duplicate_dose: 'Bu doz zaten alındı olarak kaydedilmiş. İlacı tekrar almayın.',
+  analysis_already_used:
+    'Bu tarama sonucu zaten kaydedildi. İlacı tekrar almayın, yeniden tarayın.',
+  unauthorized: 'Uygulama yetkilendirilemedi. Uygulama ayarlarındaki anahtarı kontrol edin.',
+  forbidden: 'Bu hasta için işlem yetkiniz yok.',
+};
+
+const STATUS_MESSAGES: Record<number, string> = {
+  400: 'Gönderilen bilgilerde hata var. Lütfen tekrar deneyin.',
+  401: 'Uygulama yetkilendirilemedi. Uygulama ayarlarındaki anahtarı kontrol edin.',
+  403: 'Bu hasta için işlem yetkiniz yok.',
+  404: 'Kayıt bulunamadı.',
+  409: 'Bu kayıt zaten var. İlacı tekrar almayın.',
+};
+
+function errorMessageFor(status: number, code?: string) {
+  if (code && CODE_MESSAGES[code]) return CODE_MESSAGES[code];
+  if (STATUS_MESSAGES[status]) return STATUS_MESSAGES[status];
+  if (status >= 500) return 'Sunucu hatası oluştu. Lütfen daha sonra tekrar deneyin.';
+  return 'İşlem tamamlanamadı. Lütfen tekrar deneyin.';
 }
 
 async function request<T>(
@@ -33,11 +62,14 @@ async function request<T>(
 ): Promise<T> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), options.timeoutMs ?? 5000);
+  const headers: Record<string, string> = {};
+  if (options.body !== undefined) headers['Content-Type'] = 'application/json';
+  if (API_KEY) headers.Authorization = `Bearer ${API_KEY}`;
   try {
     const response = await fetch(`${API_URL}${path}`, {
       method: options.method ?? 'GET',
-      headers: options.body ? { 'Content-Type': 'application/json' } : undefined,
-      body: options.body ? JSON.stringify(options.body) : undefined,
+      headers,
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
       signal: controller.signal,
     });
     const text = await response.text();
@@ -50,14 +82,17 @@ async function request<T>(
       }
     }
     if (!response.ok) {
-      const message =
-        payload &&
-        typeof payload === 'object' &&
-        'error' in payload &&
-        typeof payload.error === 'string'
-          ? payload.error
-          : `Sunucu hatası (${response.status})`;
-      throw new ApiError(message, response.status);
+      const body = payload && typeof payload === 'object' ? payload : null;
+      const code =
+        body && 'code' in body && typeof body.code === 'string' ? body.code : undefined;
+      const serverMessage =
+        body && 'error' in body && typeof body.error === 'string' ? body.error : undefined;
+      throw new ApiError(
+        errorMessageFor(response.status, code),
+        response.status,
+        code,
+        serverMessage,
+      );
     }
     return payload as T;
   } catch (error) {
