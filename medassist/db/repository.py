@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from datetime import date, datetime
+import hashlib
 import json
 import re
+import secrets
 import sqlite3
 from typing import Any, Sequence
 
@@ -641,6 +643,76 @@ class IntakeRepository:
             "by_status": by_status,
             "adherence_rate": adherence_rate,
         }
+
+
+def hash_api_key(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+class ApiKeyRepository:
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    def create(self, *, patient_id: int, phone: str) -> dict[str, Any]:
+        phone = _require_text(phone, "phone")
+        token = secrets.token_urlsafe(32)
+        now = utc_now_iso()
+        with self.db.connect() as conn:
+            if (
+                conn.execute(
+                    "SELECT id FROM patients WHERE id = ?", (patient_id,)
+                ).fetchone()
+                is None
+            ):
+                raise ValueError(f"Patient {patient_id} does not exist")
+            cursor = conn.execute(
+                """
+                INSERT INTO api_keys (patient_id, phone, key_hash, created_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (patient_id, phone, hash_api_key(token), now),
+            )
+            key_id = int(cursor.lastrowid)
+        return {
+            "id": key_id,
+            "patient_id": patient_id,
+            "phone": phone,
+            "created_at": now,
+            "api_key": token,
+        }
+
+    def list_all(self) -> list[dict[str, Any]]:
+        with self.db.connect() as conn:
+            rows = conn.execute(
+                "SELECT id, patient_id, phone, created_at, revoked_at "
+                "FROM api_keys ORDER BY id"
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def revoke(self, key_id: int) -> bool:
+        with self.db.connect() as conn:
+            cursor = conn.execute(
+                "UPDATE api_keys SET revoked_at = ? "
+                "WHERE id = ? AND revoked_at IS NULL",
+                (utc_now_iso(), key_id),
+            )
+            if cursor.rowcount == 0:
+                exists = conn.execute(
+                    "SELECT id FROM api_keys WHERE id = ?", (key_id,)
+                ).fetchone()
+                if exists is None:
+                    raise ValueError(f"API key {key_id} does not exist")
+                return False
+            return True
+
+    def find_active(self, token: str) -> dict[str, Any] | None:
+        with self.db.connect() as conn:
+            row = conn.execute(
+                "SELECT id, patient_id, phone FROM api_keys "
+                "WHERE key_hash = ? AND revoked_at IS NULL",
+                (hash_api_key(token),),
+            ).fetchone()
+            return dict(row) if row is not None else None
 
 
 class AlertRepository:
