@@ -149,6 +149,50 @@ class CliTests(unittest.TestCase):
         medications = json.loads(stdout_bytes.getvalue().decode("utf-8"))
         self.assertIn("Ağrıkes 500 mg Tablet", [med["name"] for med in medications])
 
+    def test_api_key_create_list_and_revoke(self):
+        self.run_cli("init-db", "--seed")
+        code, out, err = self.run_cli(
+            "create-api-key", "--patient-id", "1", "--phone", "+905550000001"
+        )
+        self.assertEqual(code, 0)
+        created = json.loads(out)
+        self.assertTrue(created["api_key"])
+        self.assertIn("cannot be shown again", err)
+
+        code, out, _ = self.run_cli("list-api-keys")
+        self.assertEqual(code, 0)
+        keys = json.loads(out)
+        self.assertEqual(len(keys), 1)
+        self.assertEqual(keys[0]["phone"], "+905550000001")
+        self.assertNotIn("api_key", keys[0])
+        self.assertNotIn("key_hash", keys[0])
+        self.assertIsNone(keys[0]["revoked_at"])
+
+        code, out, _ = self.run_cli("revoke-api-key", "--id", str(keys[0]["id"]))
+        self.assertEqual(code, 0)
+        self.assertTrue(json.loads(out)["revoked"])
+
+        code, out, _ = self.run_cli("list-api-keys")
+        self.assertIsNotNone(json.loads(out)[0]["revoked_at"])
+
+        code, out, err = self.run_cli("revoke-api-key", "--id", "999")
+        self.assertEqual(code, 2)
+        self.assertIn("does not exist", err)
+
+    def test_api_key_requires_existing_patient(self):
+        self.run_cli("init-db", "--seed")
+        code, out, err = self.run_cli(
+            "create-api-key", "--patient-id", "999", "--phone", "+905550000001"
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("does not exist", err)
+
+    def test_serve_requires_tls_cert_and_key_together(self):
+        self.run_cli("init-db", "--seed")
+        with self.assertRaises(SystemExit) as raised:
+            self.run_cli("serve", "--tls-cert", "cert.pem")
+        self.assertEqual(raised.exception.code, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

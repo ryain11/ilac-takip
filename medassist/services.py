@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
 from typing import Any
 
@@ -55,6 +55,7 @@ class AnalysisService:
         *,
         patient_id: int | None = None,
         record: bool = True,
+        image_ref: str | None = None,
     ) -> AnalysisRecord:
         if patient_id is not None and self.patients.get_patient(patient_id) is None:
             raise ValueError(f"Patient {patient_id} does not exist")
@@ -62,6 +63,8 @@ class AnalysisService:
         catalog = self.medications.catalog()
         by_id = {medication.id: medication for medication in catalog}
         result = self.analyzer.analyze(request, catalog)
+        if image_ref is not None:
+            result = replace(result, image_ref=image_ref)
 
         if not record:
             return AnalysisRecord(result=result)

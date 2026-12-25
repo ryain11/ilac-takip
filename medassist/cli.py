@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import sqlite3
+import ssl
 import sys
 from typing import Any, Sequence
 
@@ -17,6 +18,7 @@ from .db.database import Database
 from .db.repository import (
     AlertRepository,
     AnalysisRepository,
+    ApiKeyRepository,
     MedicationRepository,
     PatientRepository,
 )
@@ -131,6 +133,28 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     serve_parser.add_argument("--host", default="127.0.0.1")
     serve_parser.add_argument("--port", type=int, default=8080)
+    serve_parser.add_argument(
+        "--allow-origin",
+        dest="allowed_origins",
+        action="append",
+        default=[],
+        help="Browser origin allowed for CORS (repeatable). Default: none.",
+    )
+    serve_parser.add_argument("--tls-cert", help="PEM certificate for HTTPS.")
+    serve_parser.add_argument("--tls-key", help="PEM private key for HTTPS.")
+
+    create_key_parser = subparsers.add_parser(
+        "create-api-key", help="Create an API key for one patient's phone."
+    )
+    create_key_parser.add_argument("--patient-id", type=int, required=True)
+    create_key_parser.add_argument("--phone", required=True, help="Phone label.")
+
+    subparsers.add_parser("list-api-keys", help="List API keys (no secrets).")
+
+    revoke_key_parser = subparsers.add_parser(
+        "revoke-api-key", help="Revoke an API key by id."
+    )
+    revoke_key_parser.add_argument("--id", type=int, required=True)
 
     return parser
 
@@ -175,17 +199,48 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 2
 
         if args.command == "serve":
-            server = create_server(db, host=args.host, port=args.port)
-            print(
-                f"MedAssist API listening on http://{args.host}:{server.server_port}",
-                file=sys.stderr,
-            )
+            if (args.tls_cert is None) != (args.tls_key is None):
+                parser.error("--tls-cert and --tls-key must be given together")
+            try:
+                server = create_server(
+                    db,
+                    host=args.host,
+                    port=args.port,
+                    allowed_origins=args.allowed_origins,
+                    tls_cert=args.tls_cert,
+                    tls_key=args.tls_key,
+                )
+            except (OSError, ssl.SSLError) as exc:
+                print(f"Error: {exc}", file=sys.stderr)
+                return 2
+            scheme = "https" if args.tls_cert else "http"
+            url = f"{scheme}://{args.host}:{server.server_port}"
+            print(f"MedAssist API listening on {url}", file=sys.stderr)
             try:
                 server.serve_forever()
             except KeyboardInterrupt:
                 pass
             finally:
                 server.server_close()
+            return 0
+
+        if args.command == "create-api-key":
+            key = ApiKeyRepository(db).create(
+                patient_id=args.patient_id, phone=args.phone
+            )
+            print(
+                "Store this key now; it cannot be shown again.", file=sys.stderr
+            )
+            _print_json(key)
+            return 0
+
+        if args.command == "list-api-keys":
+            _print_json(ApiKeyRepository(db).list_all())
+            return 0
+
+        if args.command == "revoke-api-key":
+            revoked = ApiKeyRepository(db).revoke(args.id)
+            _print_json({"id": args.id, "revoked": revoked})
             return 0
 
         if args.command == "list-medications":
