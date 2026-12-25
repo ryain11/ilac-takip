@@ -227,21 +227,26 @@ class MedicationRepository:
         value: str,
         identifier_types: Sequence[str] = ("barcode", "qr_code"),
     ) -> dict[str, Any] | None:
-        normalized = normalize_identifier(value)
-        if not normalized:
+        conditions: list[str] = []
+        params: list[str] = []
+        for identifier_type in identifier_types:
+            normalized = self._identifier_normalized(identifier_type, value)
+            if not normalized:
+                continue
+            conditions.append("(mi.identifier_type = ? AND mi.normalized_value = ?)")
+            params.extend((identifier_type, normalized))
+        if not conditions:
             return None
-        placeholders = ",".join("?" for _ in identifier_types)
         with self.db.connect() as conn:
             row = conn.execute(
                 f"""
                 SELECT m.* FROM medications m
                 JOIN medication_identifiers mi ON mi.medication_id = m.id
-                WHERE mi.normalized_value = ?
-                  AND mi.identifier_type IN ({placeholders})
+                WHERE ({" OR ".join(conditions)})
                   AND m.is_active = 1
                 LIMIT 1
                 """,
-                (normalized, *identifier_types),
+                params,
             ).fetchone()
             return dict(row) if row is not None else None
 

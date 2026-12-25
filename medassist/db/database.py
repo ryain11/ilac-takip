@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 import sqlite3
+import threading
 from typing import Iterator
 
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
@@ -31,21 +32,34 @@ class Database:
             raise ValueError(f"Unsupported synchronous mode: {synchronous}")
         self.path = Path(path)
         self.synchronous = mode
+        self._memory_conn: sqlite3.Connection | None = None
+        self._memory_lock = threading.RLock()
 
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
-        conn = sqlite3.connect(str(self.path))
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys = ON")
-        conn.execute(f"PRAGMA synchronous = {self.synchronous}")
-        try:
-            yield conn
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
+        in_memory = str(self.path) == ":memory:"
+        # An in-memory database only exists while its one connection is open.
+        with self._memory_lock if in_memory else nullcontext():
+            if in_memory:
+                if self._memory_conn is None:
+                    self._memory_conn = sqlite3.connect(
+                        ":memory:", check_same_thread=False
+                    )
+                conn = self._memory_conn
+            else:
+                conn = sqlite3.connect(str(self.path))
+            try:
+                conn.row_factory = sqlite3.Row
+                conn.execute("PRAGMA foreign_keys = ON")
+                conn.execute(f"PRAGMA synchronous = {self.synchronous}")
+                yield conn
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+            finally:
+                if not in_memory:
+                    conn.close()
 
     def initialize(self) -> None:
         """Create the schema and record the migration (idempotent)."""
