@@ -121,6 +121,25 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("confirmed by the user", err)
 
+    def test_corrupt_database_returns_error_instead_of_crashing(self):
+        Path(self.db_path).write_bytes(b"not a sqlite database" * 100)
+        code, out, err = self.run_cli("list-medications")
+        self.assertEqual(code, 2)
+        self.assertIn("Error:", err)
+
+    def test_redirected_output_is_utf8_even_with_legacy_code_page(self):
+        self.run_cli("init-db", "--seed")
+        stdout_bytes = io.BytesIO()
+        legacy_stdout = io.TextIOWrapper(
+            stdout_bytes, encoding="cp1254", write_through=True
+        )
+        with contextlib.redirect_stdout(legacy_stdout):
+            code = main(["--db", self.db_path, "list-medications"])
+        legacy_stdout.flush()
+        self.assertEqual(code, 0)
+        medications = json.loads(stdout_bytes.getvalue().decode("utf-8"))
+        self.assertIn("Ağrıkes 500 mg Tablet", [med["name"] for med in medications])
+
 
 if __name__ == "__main__":
     unittest.main()

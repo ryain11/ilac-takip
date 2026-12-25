@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sqlite3
 import sys
 from typing import Any, Sequence
 
@@ -146,6 +147,10 @@ def _require_initialized(db: Database) -> bool:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        # Redirected output on Windows uses the locale code page, not UTF-8.
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
     parser = _build_parser()
     args = parser.parse_args(argv)
     db = Database(
@@ -275,7 +280,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             return 0
 
-    except (ValueError, OcrUnavailableError, FileNotFoundError) as exc:
+    except (
+        ValueError,
+        OcrUnavailableError,
+        FileNotFoundError,
+        sqlite3.DatabaseError,
+    ) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
 

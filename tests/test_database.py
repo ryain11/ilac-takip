@@ -250,5 +250,57 @@ class AnalysisAndIntakeRepositoryTests(DatabaseTestCase):
             self.intakes.create(patient_id=999, status="taken")
 
 
+class IdentifierLookupTests(DatabaseTestCase):
+    def test_find_by_alias_uses_text_normalization(self):
+        repo = MedicationRepository(self.db)
+        med_id = repo.create(
+            name="Ağrıkes 500 mg Tablet",
+            identifiers=[("name_alias", "Parasetamol 500 mg")],
+        )
+        found = repo.find_by_identifier(
+            "PARASETAMOL  500MG", ("name_alias",)
+        )
+        self.assertEqual(found["id"], med_id)
+        self.assertIsNone(repo.find_by_identifier("Parasetamol", ("name_alias",)))
+
+    def test_find_by_identifier_respects_requested_types(self):
+        repo = MedicationRepository(self.db)
+        med_id = repo.create(
+            name="Ağrıkes 500 mg Tablet",
+            identifiers=[("barcode", "8690000000001"), ("name_alias", "Parol")],
+        )
+        self.assertEqual(
+            repo.find_by_identifier("parol", ("barcode", "name_alias"))["id"], med_id
+        )
+        self.assertIsNone(repo.find_by_identifier("parol"))
+        self.assertIsNone(repo.find_by_identifier("   "))
+
+
+class MemoryDatabaseTests(unittest.TestCase):
+    def test_in_memory_database_keeps_data_between_calls(self):
+        db = Database(":memory:")
+        db.initialize()
+        self.assertTrue(db.is_initialized())
+        med_id = MedicationRepository(db).create(
+            name="Ağrıkes 500 mg Tablet",
+            identifiers=[("barcode", "8690000000001")],
+        )
+        medications = MedicationRepository(db)
+        self.assertEqual(medications.get(med_id)["name"], "Ağrıkes 500 mg Tablet")
+        self.assertEqual(medications.find_by_barcode("8690000000001")["id"], med_id)
+
+
+class CorruptDatabaseTests(unittest.TestCase):
+    def test_corrupt_file_raises_and_releases_connection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "broken.db"
+            path.write_bytes(b"this is not a sqlite database" * 100)
+            db = Database(path)
+            with self.assertRaises(sqlite3.DatabaseError):
+                db.is_initialized()
+            path.write_bytes(b"")
+            self.assertFalse(Database(path).is_initialized())
+
+
 if __name__ == "__main__":
     unittest.main()
