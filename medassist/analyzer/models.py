@@ -31,6 +31,7 @@ class AnalysisRequest:
     image_path: str | None = None
     ocr_confidence: float | None = None
     expected_medication_id: int | None = None
+    also_due_medication_ids: tuple[int, ...] = field(default_factory=tuple)
 
 
 @dataclass(frozen=True)

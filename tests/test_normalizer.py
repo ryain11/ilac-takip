@@ -1,6 +1,7 @@
 import unittest
 
 from medassist.analyzer.normalizer import (
+    extract_gtin,
     extract_strengths,
     normalize_identifier,
     normalize_text,
@@ -39,6 +40,42 @@ class NormalizerTests(unittest.TestCase):
 
     def test_no_strength_returns_empty(self):
         self.assertEqual(extract_strengths(normalize_text("Ağrıkes Tablet")), set())
+
+    def test_turkish_thousands_separator(self):
+        self.assertEqual(normalize_text("1.000 mg"), "1000 mg")
+        self.assertEqual(extract_strengths(normalize_text("1.000 mg")), {"mg:1000"})
+        self.assertEqual(
+            extract_strengths(normalize_text("1.000.000 IU")), {"iu:1000000"}
+        )
+        self.assertEqual(extract_strengths(normalize_text("0.125 mg")), {"mg:0.125"})
+
+    def test_sentence_punctuation_is_dropped(self):
+        self.assertEqual(normalize_text("Ağrıkes. 500 mg."), "agrikes 500 mg")
+        self.assertEqual(normalize_text("Ağrıkes 0.5 g."), "agrikes 0.5 g")
+
+    def test_combination_strengths_are_all_extracted(self):
+        self.assertEqual(
+            extract_strengths(normalize_text("Augmentin 875/125 mg")),
+            {"mg:875", "mg:125"},
+        )
+        self.assertEqual(
+            extract_strengths(normalize_text("Augmentin 875 / 125 mg")),
+            {"mg:875", "mg:125"},
+        )
+
+    def test_percent_prefix_strength(self):
+        self.assertEqual(extract_strengths(normalize_text("Krem %2")), {"%:2"})
+        self.assertEqual(extract_strengths(normalize_text("2% Krem")), {"%:2"})
+
+    def test_gtin_from_gs1_scan(self):
+        self.assertEqual(
+            extract_gtin("]d2010869000000000111725010110ABC"), "08690000000001"
+        )
+        self.assertEqual(
+            extract_gtin("(01)08690000000001(17)250101(10)ABC"), "08690000000001"
+        )
+        self.assertIsNone(extract_gtin("8690000000001"))
+        self.assertIsNone(extract_gtin(None))
 
 
 if __name__ == "__main__":

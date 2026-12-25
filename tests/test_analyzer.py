@@ -265,6 +265,224 @@ class AnalyzerTests(unittest.TestCase):
         self.assertEqual(result.text, "Ağrıkes\n500")
         self.assertAlmostEqual(result.confidence, 0.81)
 
+    def test_similar_brand_with_shared_strength_is_not_approved(self):
+        from medassist.models import MedicationSnapshot
+
+        catalog = [
+            MedicationSnapshot(
+                id=30, name="Zoloft 40 mg Film Tablet", dosage_strength="40 mg"
+            ),
+            MedicationSnapshot(
+                id=31, name="Zocor 40 mg Film Tablet", dosage_strength="40 mg"
+            ),
+        ]
+        result = self.analyzer.analyze(
+            AnalysisRequest(ocr_text="Zocor 40 mg Film Tablet", expected_medication_id=30),
+            catalog,
+        )
+        self.assertEqual(result.decision, Decision.MISMATCH)
+        self.assertFalse(result.approval_allowed)
+
+    def test_combination_strength_mismatch_is_not_approved(self):
+        from medassist.models import MedicationSnapshot
+
+        catalog = [
+            MedicationSnapshot(
+                id=40, name="Augmentin 500/125 mg Tablet", dosage_strength="500/125 mg"
+            ),
+            MedicationSnapshot(
+                id=41, name="Augmentin 875/125 mg Tablet", dosage_strength="875/125 mg"
+            ),
+        ]
+        result = self.analyzer.analyze(
+            AnalysisRequest(
+                ocr_text="Augmentin 875/125 mg Tablet", expected_medication_id=40
+            ),
+            catalog,
+        )
+        self.assertEqual(result.decision, Decision.MISMATCH)
+        self.assertFalse(result.approval_allowed)
+        self.assertEqual(result.best_candidate.medication_id, 41)
+
+    def test_percent_strength_mismatch_is_not_approved(self):
+        from medassist.models import MedicationSnapshot
+
+        catalog = [
+            MedicationSnapshot(
+                id=50, name="Betakrem %1 Krem", dosage_strength="%1", pharmaceutical_form="Krem"
+            ),
+            MedicationSnapshot(
+                id=51, name="Betakrem %2 Krem", dosage_strength="%2", pharmaceutical_form="Krem"
+            ),
+        ]
+        result = self.analyzer.analyze(
+            AnalysisRequest(ocr_text="Betakrem %2 Krem", expected_medication_id=50),
+            catalog,
+        )
+        self.assertNotEqual(result.decision, Decision.MATCH)
+        self.assertFalse(result.approval_allowed)
+
+    def test_turkish_thousands_strength_is_not_confused_with_one(self):
+        from medassist.models import MedicationSnapshot
+
+        catalog = [
+            MedicationSnapshot(
+                id=60, name="Vitamin D 1.000 IU Tablet", dosage_strength="1.000 IU"
+            ),
+        ]
+        result = self.analyzer.analyze(
+            AnalysisRequest(ocr_text="Vitamin D 1 IU Tablet", expected_medication_id=60),
+            catalog,
+        )
+        self.assertFalse(result.approval_allowed)
+        self.assertIn("strength_conflict", result.reasons)
+
+    def test_variant_product_is_not_approved_for_base_name(self):
+        from medassist.models import MedicationSnapshot
+
+        catalog = [
+            MedicationSnapshot(
+                id=70, name="Parol 500 mg Tablet", dosage_strength="500 mg"
+            ),
+        ]
+        result = self.analyzer.analyze(
+            AnalysisRequest(
+                ocr_text="Parol Plus 500 mg Tablet", expected_medication_id=70
+            ),
+            catalog,
+        )
+        self.assertNotEqual(result.decision, Decision.MATCH)
+        self.assertFalse(result.approval_allowed)
+        self.assertIn("variant_conflict", result.reasons)
+
+    def test_ingredient_alias_text_is_not_approved(self):
+        result = self.analyzer.analyze(
+            AnalysisRequest(
+                ocr_text="Parasetamol 500 mg", expected_medication_id=1
+            ),
+            self.catalog,
+        )
+        self.assertFalse(result.approval_allowed)
+        self.assertNotEqual(result.decision, Decision.MATCH)
+        self.assertIn("ingredient_only_match", result.reasons)
+
+    def test_brand_without_strength_is_uncertain(self):
+        result = self.analyzer.analyze(
+            AnalysisRequest(ocr_text="Ağrıkes Tablet", expected_medication_id=1),
+            self.catalog,
+        )
+        self.assertEqual(result.decision, Decision.UNCERTAIN)
+        self.assertFalse(result.approval_allowed)
+        self.assertIn("strength_not_read", result.reasons)
+
+    def test_correct_text_with_other_products_barcode_is_uncertain(self):
+        from medassist.models import MedicationSnapshot
+
+        catalog = [
+            MedicationSnapshot(
+                id=80,
+                name="Ağrıkes 500 mg Tablet",
+                dosage_strength="500 mg",
+                barcodes=("8690000000080",),
+            ),
+            MedicationSnapshot(
+                id=81,
+                name="Başka 500 mg Tablet",
+                dosage_strength="500 mg",
+                barcodes=("8690000000081",),
+            ),
+        ]
+        result = self.analyzer.analyze(
+            AnalysisRequest(
+                barcode="8690000000081",
+                ocr_text="Ağrıkes 500 mg Tablet",
+                expected_medication_id=81,
+            ),
+            catalog,
+        )
+        self.assertEqual(result.decision, Decision.UNCERTAIN)
+        self.assertFalse(result.approval_allowed)
+        self.assertIn("barcode_text_conflict", result.reasons)
+
+    def test_correct_text_with_low_ocr_confidence_and_other_barcode_is_uncertain(self):
+        result = self.analyzer.analyze(
+            AnalysisRequest(
+                barcode="8690000000002",
+                ocr_text="Ağrıkes 500 mg Tablet",
+                ocr_confidence=0.0,
+            ),
+            self.catalog,
+        )
+        self.assertFalse(result.approval_allowed)
+        self.assertIn("barcode_text_conflict", result.reasons)
+
+    def test_non_finite_ocr_confidence_is_rejected(self):
+        for value in (float("nan"), float("inf"), float("-inf")):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    self.analyzer.analyze(
+                        AnalysisRequest(
+                            ocr_text="Ağrıkes 500 mg Tablet", ocr_confidence=value
+                        ),
+                        self.catalog,
+                    )
+
+    def test_sentence_punctuation_does_not_block_match(self):
+        result = self.analyzer.analyze(
+            AnalysisRequest(ocr_text="Ağrıkes. 500 mg.", expected_medication_id=1),
+            self.catalog,
+        )
+        self.assertEqual(result.decision, Decision.MATCH)
+        self.assertTrue(result.approval_allowed)
+
+    def test_gs1_datamatrix_scan_matches_stored_barcode(self):
+        result = self.analyzer.analyze(
+            AnalysisRequest(
+                barcode="]d2010869000000000111725010110ABC",
+                expected_medication_id=1,
+            ),
+            self.catalog,
+        )
+        self.assertEqual(result.decision, Decision.MATCH)
+        self.assertTrue(result.approval_allowed)
+        self.assertEqual(result.best_candidate.medication_id, 1)
+
+    def test_also_due_medication_is_not_a_mismatch(self):
+        result = self.analyzer.analyze(
+            AnalysisRequest(
+                barcode="8690000000002",
+                expected_medication_id=1,
+                also_due_medication_ids=(2,),
+            ),
+            self.catalog,
+        )
+        self.assertEqual(result.decision, Decision.MATCH)
+        self.assertTrue(result.approval_allowed)
+        self.assertFalse(result.matches_expected)
+        self.assertIn("also_due_medication", result.reasons)
+        self.assertNotIn("expected_medication_mismatch", result.reasons)
+
+    def test_also_due_medication_matched_by_text(self):
+        result = self.analyzer.analyze(
+            AnalysisRequest(
+                ocr_text="ŞekerDenge 10 mg Tablet",
+                expected_medication_id=1,
+                also_due_medication_ids=(2,),
+            ),
+            self.catalog,
+        )
+        self.assertEqual(result.decision, Decision.MATCH)
+        self.assertIn("also_due_medication", result.reasons)
+
+    def test_unknown_also_due_medication_is_rejected(self):
+        with self.assertRaises(ValueError):
+            self.analyzer.analyze(
+                AnalysisRequest(
+                    ocr_text="Ağrıkes 500 mg Tablet", also_due_medication_ids=(9999,)
+                ),
+                self.catalog,
+            )
+
     def test_result_is_serializable(self):
         result = self.analyzer.analyze(
             AnalysisRequest(ocr_text="Ağrıkes 500 mg Tablet"), self.catalog

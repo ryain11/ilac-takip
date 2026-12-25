@@ -110,6 +110,25 @@ class AnalysisServiceTests(ServiceTestCase):
         self.assertIn("Ağrıkes 500 mg Tablet", alert["message_tr"])
         self.assertIn("ŞekerDenge 10 mg Tablet", alert["message_tr"])
 
+    def test_also_due_medication_creates_no_alert(self):
+        service = AnalysisService(self.db)
+        meds = {med["name"]: med for med in self.medications.list_all()}
+        agrikes_id = meds["Ağrıkes 500 mg Tablet"]["id"]
+        seker_id = meds["ŞekerDenge 10 mg Tablet"]["id"]
+
+        record = service.analyze(
+            AnalysisRequest(
+                ocr_text="ŞekerDenge 10 mg Tablet",
+                expected_medication_id=agrikes_id,
+                also_due_medication_ids=(seker_id,),
+            ),
+            patient_id=self.patient_id,
+        )
+        self.assertNotEqual(record.result.decision, Decision.MISMATCH)
+        self.assertIn("also_due_medication", record.result.reasons)
+        self.assertIsNone(record.alert_id)
+        self.assertEqual(self.alerts.list(patient_id=self.patient_id), [])
+
     def test_uncertain_does_not_create_family_alert(self):
         service = AnalysisService(self.db)
         meds = {med["name"]: med for med in self.medications.list_all()}

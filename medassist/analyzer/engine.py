@@ -3,12 +3,20 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from pathlib import Path
 from typing import Sequence
 
 from .. import ANALYZER_ENGINE_VERSION
 from ..models import MedicationSnapshot
-from .matching import match_medication, normalize_barcode, strengths_conflict
+from .matching import (
+    TextMatch,
+    barcode_keys,
+    match_medication,
+    normalize_barcode,
+    prepare_ocr,
+    strengths_conflict,
+)
 from .models import AnalysisRequest, AnalysisResult, Candidate, Decision
 from .normalizer import normalize_text
 from .ocr import OcrEngine, OcrUnavailableError
@@ -22,6 +30,7 @@ class AnalyzerConfig:
     min_margin: float = 0.12
     ingredient_only_cap: float = 0.60
     strength_conflict_cap: float = 0.60
+    variant_conflict_cap: float = 0.60
     min_ocr_confidence: float = 0.75
     low_ocr_cap: float = 0.80
     max_candidates: int = 5
@@ -69,6 +78,10 @@ class MedicationAnalyzer:
         expected_id = request.expected_medication_id
         if expected_id is not None and expected_id not in catalog_by_id:
             raise ValueError(f"Expected medication {expected_id} is not in the catalog")
+        also_due_ids = frozenset(request.also_due_medication_ids)
+        for due_id in sorted(also_due_ids):
+            if due_id not in catalog_by_id:
+                raise ValueError(f"Medication {due_id} is not in the catalog")
 
         ocr_text = request.ocr_text
         barcode = request.barcode
@@ -103,7 +116,10 @@ class MedicationAnalyzer:
                     barcode = ocr_result.barcode
 
         if ocr_confidence is not None:
-            ocr_confidence = max(0.0, min(1.0, float(ocr_confidence)))
+            ocr_confidence = float(ocr_confidence)
+            if not math.isfinite(ocr_confidence):
+                raise ValueError("ocr_confidence must be a finite number")
+            ocr_confidence = max(0.0, min(1.0, ocr_confidence))
 
         ocr_norm = normalize_text(ocr_text)
         barcode_norm = normalize_barcode(barcode) if barcode else None
@@ -118,9 +134,12 @@ class MedicationAnalyzer:
 
         # --- Text candidates -------------------------------------------------
         text_candidates: list[Candidate] = []
+        text_matches: dict[int, TextMatch] = {}
         if ocr_norm:
+            prepared_ocr = prepare_ocr(ocr_norm)
             for med in catalog:
-                match = match_medication(med, ocr_norm)
+                match = match_medication(med, prepared_ocr)
+                text_matches[med.id] = match
                 if match.score <= 0.0:
                     continue
                 final = match.score
@@ -133,6 +152,11 @@ class MedicationAnalyzer:
                 if match.strength_conflict:
                     final = min(final, cfg.strength_conflict_cap)
                     candidate_reasons.append("strength_conflict")
+                if match.variant_conflict:
+                    final = min(final, cfg.variant_conflict_cap)
+                    candidate_reasons.append("variant_conflict")
+                if not match.strength_read:
+                    candidate_reasons.append("strength_not_read")
                 if ocr_confidence is not None:
                     final *= 0.5 + 0.5 * ocr_confidence
                     if low_ocr:
@@ -160,16 +184,17 @@ class MedicationAnalyzer:
         # --- Barcode / QR lookup --------------------------------------------
         barcode_medication: MedicationSnapshot | None = None
         if barcode_norm:
-            for med in catalog:
-                codes = {
-                    normalize_barcode(code)
-                    for code in (*med.barcodes, *med.qr_codes)
-                    if normalize_barcode(code)
-                }
-                if barcode_norm in codes:
-                    barcode_medication = med
-                    break
-            if barcode_medication is None:
+            code_index: dict[str, int] = {}
+            for position, med in enumerate(catalog):
+                for code in (*med.barcodes, *med.qr_codes):
+                    for key in barcode_keys(code):
+                        code_index.setdefault(key, position)
+            positions = [
+                code_index[key] for key in barcode_keys(barcode) if key in code_index
+            ]
+            if positions:
+                barcode_medication = catalog[min(positions)]
+            else:
                 reasons.append("barcode_not_found")
 
         source = self._determine_source(request)
@@ -179,6 +204,8 @@ class MedicationAnalyzer:
                 barcode_medication=barcode_medication,
                 barcode_norm=barcode_norm,
                 text_candidates=text_candidates,
+                text_matches=text_matches,
+                also_due_ids=also_due_ids,
                 ocr_norm=ocr_norm,
                 image_ok=image_ok,
                 low_ocr=low_ocr,
@@ -235,6 +262,7 @@ class MedicationAnalyzer:
             and not low_ocr
             and image_ok
             and "ingredient_only_match" not in top.reasons
+            and "strength_not_read" not in top.reasons
         )
 
         best_candidate = (
@@ -256,6 +284,10 @@ class MedicationAnalyzer:
                 decision = Decision.MATCH
                 approval_allowed = True
                 reasons.append("expected_medication_matched")
+            elif clear and top is not None and top.medication_id in also_due_ids:
+                decision = Decision.MATCH
+                approval_allowed = True
+                reasons.append("also_due_medication")
             elif clear and top is not None:
                 decision = Decision.MISMATCH
                 approval_allowed = False
@@ -263,11 +295,12 @@ class MedicationAnalyzer:
             elif best_candidate is not None:
                 decision = Decision.UNCERTAIN
                 approval_allowed = False
-                reasons.append(
-                    "expected_medication_matched"
-                    if best_candidate.medication_id == expected_id
-                    else "expected_medication_mismatch"
-                )
+                if best_candidate.medication_id == expected_id:
+                    reasons.append("expected_medication_matched")
+                elif best_candidate.medication_id in also_due_ids:
+                    reasons.append("also_due_medication")
+                else:
+                    reasons.append("expected_medication_mismatch")
             else:
                 decision = Decision.UNKNOWN
                 approval_allowed = False
@@ -317,6 +350,8 @@ class MedicationAnalyzer:
         barcode_medication: MedicationSnapshot,
         barcode_norm: str | None,
         text_candidates: list[Candidate],
+        text_matches: dict[int, TextMatch],
+        also_due_ids: frozenset[int],
         ocr_norm: str,
         image_ok: bool,
         low_ocr: bool,
@@ -330,11 +365,15 @@ class MedicationAnalyzer:
         cfg = self.config
         reasons.append("barcode_match")
 
-        barcode_text_conflict = bool(
-            ocr_norm
-            and text_candidates
-            and text_candidates[0].medication_id != barcode_medication.id
-            and text_candidates[0].score >= cfg.approval_threshold
+        own_match = text_matches.get(barcode_medication.id)
+        barcode_text_conflict = (
+            own_match is not None and own_match.variant_conflict
+        ) or any(
+            medication_id != barcode_medication.id
+            and match.name_score >= cfg.candidate_threshold
+            and not match.strength_conflict
+            and not match.variant_conflict
+            for medication_id, match in text_matches.items()
         )
         barcode_strength_conflict = bool(
             ocr_norm and strengths_conflict(barcode_medication, ocr_norm)
@@ -343,6 +382,12 @@ class MedicationAnalyzer:
             reasons.append("barcode_text_conflict")
         if barcode_strength_conflict:
             reasons.append("strength_conflict")
+        is_due_medication = (
+            barcode_medication.id in also_due_ids
+            and barcode_medication.id != expected_id
+        )
+        if is_due_medication:
+            reasons.append("also_due_medication")
 
         has_conflict = (
             barcode_text_conflict
@@ -394,6 +439,9 @@ class MedicationAnalyzer:
                     decision = Decision.MATCH
                     approval_allowed = True
                     reasons.append("expected_medication_matched")
+                elif is_due_medication:
+                    decision = Decision.MATCH
+                    approval_allowed = True
                 else:
                     decision = Decision.MISMATCH
                     approval_allowed = False

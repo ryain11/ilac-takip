@@ -54,7 +54,14 @@ class AnalysisService:
 
         event_id = self.analyses.save_result(result, patient_id=patient_id)
         alert_id: int | None = None
-        if patient_id is not None and result.decision == Decision.MISMATCH:
+        if (
+            patient_id is not None
+            and result.decision == Decision.MISMATCH
+            and not (
+                result.best_candidate is not None
+                and result.best_candidate.medication_id in request.also_due_medication_ids
+            )
+        ):
             expected = (
                 by_id.get(result.expected_medication_id)
                 if result.expected_medication_id is not None
